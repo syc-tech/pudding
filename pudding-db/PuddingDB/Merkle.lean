@@ -1,4 +1,4 @@
-import Leancrypto.Sha2
+import PuddingDB.Sha256
 
 /-! The identity of triples. A node's hash covers its sorted `(edge hash, child hash)` pairs, so a triple
 means `(parent hash, edge hash, child hash)`. -/
@@ -64,7 +64,7 @@ def getHash (bytes : ByteArray) (start : Nat) : Hash :=
   let word := fun (i : Nat) => (getWord bytes (start + 8 * i)).toNat
   (word 0 <<< 192) + (word 1 <<< 128) + (word 2 <<< 64) + word 3
 
-def sha256 (bytes : ByteArray) : Hash := getHash (Leancrypto.Sha256.hash bytes) 0
+def sha256 (bytes : ByteArray) : Hash := getHash (Sha256.hash bytes) 0
 
 /-- The first byte keeps atoms and nodes apart. -/
 def atomHash (a : Atom) : Hash := sha256 (ByteArray.mk #[0x61, a.kind.toByte] ++ a.text.toUTF8)

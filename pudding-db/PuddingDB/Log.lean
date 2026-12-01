@@ -97,6 +97,12 @@ structure Node where
   edges : List Edge
   deriving Inhabited
 
+/-- A record after its fallbacks are resolved. -/
+inductive Entry where
+  | atom (atom : Atom)
+  | node (node : Node)
+  deriving Inhabited
+
 structure Log where
   private file : File
   private id : UInt64
@@ -106,7 +112,8 @@ structure Log where
   private pending : IO.Ref ByteArray
   private fresh : IO.Ref (Std.HashMap Hash Nat)
   private blocks : IO.Ref (Std.HashMap Nat ByteArray)
-  private nodes : IO.Ref (Std.HashMap Nat Node)
+  /-- Records that this log has decoded, so that each one is decoded only once. -/
+  private entries : IO.Ref (Std.HashMap Nat Entry)
   private atoms : IO.Ref (Std.HashMap Atom Hash)
   /-- Set while publishing, and left set if that fails. The file may then hold either version, so
   carrying on could overwrite data that it needs. -/
@@ -169,26 +176,28 @@ def Log.record (log : Log) (offset : Nat) : IO (Record × Nat) := do
     size := size * 8
   corrupt s!"unreadable record at {offset}"
 
-partial def Log.node (log : Log) (offset : Nat) : IO Node := do
-  if let some node := (← log.nodes.get)[offset]? then return node
-  let node ← match (← log.record offset).1 with
-    | .atom _ => corrupt s!"expected a node at {offset}"
-    | .full hash edges => pure ⟨hash, 0, edges⟩
+partial def Log.entry (log : Log) (offset : Nat) : IO Entry := do
+  if let some entry := (← log.entries.get)[offset]? then return entry
+  let entry ← match (← log.record offset).1 with
+    | .atom a => pure (.atom a)
+    | .full hash edges => pure (.node ⟨hash, 0, edges⟩)
     | .fallback hash depth older delta =>
-      let base ← log.node older
+      let .node base ← log.entry older | corrupt s!"expected a node at {older}"
       unless depth == base.depth + 1 && depth ≤ maxDepth do corrupt s!"bad fallback at {offset}"
-      pure ⟨hash, depth, delta.apply base.edges⟩
-  log.nodes.modify (·.insert offset node)
+      pure (.node ⟨hash, depth, delta.apply base.edges⟩)
+  log.entries.modify (·.insert offset entry)
+  return entry
+
+def Log.node (log : Log) (offset : Nat) : IO Node := do
+  let .node node ← log.entry offset | corrupt s!"expected a node at {offset}"
   return node
 
 /-- Return a link's atom, or `none` if it refers to a node. -/
 def Log.atom? (log : Log) : Link → IO (Option Atom)
   | .atom a => return some a
-  | .at offset => do
-    if (← log.nodes.get).contains offset then return none
-    match (← log.record offset).1 with
-    | .atom a => return some a
-    | _ => return none
+  | .at offset => return match ← log.entry offset with
+    | .atom a => some a
+    | .node _ => none
 
 def Log.atomHash (log : Log) (a : Atom) : IO Hash := do
   if let some h := (← log.atoms.get)[a]? then return h
@@ -197,10 +206,11 @@ def Log.atomHash (log : Log) (a : Atom) : IO Hash := do
   return h
 
 def Log.hash (log : Log) (link : Link) : IO Hash := do
-  match link, ← log.atom? link with
-  | _, some a => log.atomHash a
-  | .at offset, none => return (← log.node offset).hash
-  | .atom a, none => log.atomHash a
+  match link with
+  | .atom a => log.atomHash a
+  | .at offset => match ← log.entry offset with
+    | .atom a => log.atomHash a
+    | .node node => return node.hash
 
 /-! ### Writing -/
 
@@ -270,7 +280,7 @@ def Log.store (log : Log) : Store IO where
 def Log.rollback (log : Log) : IO Unit := do
   log.pending.set .empty
   log.fresh.set {}
-  log.nodes.set {}
+  log.entries.set {}
 
 private def Index.finish (ix : Index) (id : UInt64) (tip : Tip) : IO Unit := do
   -- Force the slots to disk before writing the header that says they are complete.

@@ -1,4 +1,5 @@
 import PuddingDB.View
+import Leancrypto.Sha2
 open PuddingDB PuddingDB.Log PuddingDB.Repo PuddingDB.Merkle
 
 private def check (ok : Bool) (message : String) : IO Unit :=
@@ -385,6 +386,19 @@ private def collisions (dir : System.FilePath) : IO Unit := do
   clash (fun a h => if a == ⟨.str, "child"⟩ then parent.hash else h) ["t"] "a value with its child's hash"
   check ((← load pretend ["u"]).objects.size == 1) "a hidden value cannot clash"
 
+/-- Compare SHA-256 with published results, and with a separate implementation for every padding length. -/
+private def sha : IO Unit := do
+  for (text, expected) in [
+    ("", 102987336249554097029535212322581322789799900648198034993379397001115665086549),
+    ("abc", 84342368487090800366523834928142263660104883695016514377462985829716817089965),
+    ("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq", 16533122207477069341668099752125637525043274373652441057433006174010909329089)] do
+    check (sha256 text.toUTF8 == expected) s!"SHA-256 of {text}"
+  check (sha256 (String.ofList (List.replicate 1000000 'a')).toUTF8 ==
+    93076498213995160847154392260677555318796049884509839130182319211477585702096) "SHA-256 of a million letters"
+  for n in [0:300] do
+    let bytes := ByteArray.mk ((Array.range n).map fun i => ((i * 31 + n) * 2654435761 / 65536).toUInt8)
+    check (Sha256.hash bytes == Leancrypto.Sha256.hash bytes) s!"SHA-256 of {n} bytes"
+
 private def copy (source target : System.FilePath) : IO Unit := do
   IO.FS.writeBinFile target (← IO.FS.readBinFile source)
 
@@ -490,6 +504,7 @@ private def readers (dir : System.FilePath) : IO Unit := do
   check (sameSet (← members early c "main") start && (← head? early).any (·.hash == c.hash)) "an open reader keeps its version"
 
 def main : IO Unit := IO.FS.withTempDir fun dir => do
+  sha
   basics dir
   randomEdits dir
   sharing dir

@@ -196,6 +196,8 @@ These parts are tested, but not proved:
 
 - that the log behaves like the model, including its file access, caches,
   index, use of fallbacks and crash recovery
+- our SHA-256, which is compared with published results and a separate
+  implementation. It is sealed, so proofs cannot depend on how it works
 - the steps around planning and making a commit: locking, finding the base
   version, opening the log, and making the new commit the current version
 - finding an older version, and building the reply when a client reads one
