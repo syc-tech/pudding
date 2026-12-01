@@ -3,13 +3,16 @@ import PuddingCore.CLI
 namespace MovieExample
 open Pudding Pudding.Form Lean
 
+/-- Whether some text contains a non-whitespace character. Lean can check this with `decide`. -/
+def hasText (text : String) : Bool := text.toList.any (!·.isWhitespace)
+
 structure Title where
   text : String
-  nonblank : text.trimAscii.isEmpty = false
+  nonblank : hasText text = true
 
 def Title.parse (raw : String) : Except String Title := do
   let text := raw.trimAscii.toString
-  if h : text.trimAscii.isEmpty = false then return ⟨text, h⟩
+  if h : hasText text = true then return ⟨text, h⟩
   else throw "Enter a nonblank title."
 
 /-- Proofs are not stored, so decoding checks the text again. -/
@@ -31,10 +34,10 @@ structure Movie where
   deriving PuddingDB.Encode, PuddingDB.Decode
 
 private def examples : Array Movie := #[
-  ⟨"arrival", ⟨"Arrival", by native_decide⟩, .both, "screening", 0⟩,
-  ⟨"alien", ⟨"Alien", by native_decide⟩, .catalog, "screening", 0⟩,
-  ⟨"solaris", ⟨"Solaris", by native_decide⟩, .newTitle, "screening", 0⟩,
-  ⟨"stalker", ⟨"Stalker", by native_decide⟩, .both, "archive", 0⟩]
+  ⟨"arrival", ⟨"Arrival", by decide⟩, .both, "screening", 0⟩,
+  ⟨"alien", ⟨"Alien", by decide⟩, .catalog, "screening", 0⟩,
+  ⟨"solaris", ⟨"Solaris", by decide⟩, .newTitle, "screening", 0⟩,
+  ⟨"stalker", ⟨"Stalker", by decide⟩, .both, "archive", 0⟩]
 
 private abbrev grants := [Plugins.Capability.readOwn, .writeOwn]
 

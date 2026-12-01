@@ -7,6 +7,9 @@ private def readOnly : Module [] where
   query _ _ := pure Lean.Json.null
 
 #check_failure MovieExample.registry.register "movies" [] readOnly
+#check_failure Registry.empty.register "Bad name" [] readOnly
+#check_failure Registry.empty.register "" [] readOnly
+#check_failure (⟨" \t\n", by decide⟩ : MovieExample.Title)
 #check_failure Registry.empty.register "untrusted" [] MovieExample.plugin
 #check_failure fun (ctx : Context []) => ctx.query String
 #check_failure fun (ctx : Context [.readOwn]) => ctx.publicPages

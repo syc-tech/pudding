@@ -170,7 +170,7 @@ def main : IO Unit := IO.FS.withTempDir fun dir => do
     check (!(head.reconcile head.state tx).isOk) "commits reject invalid values"
   check (!(Store.empty.insert (Mismatched.mk "hi")).isOk) "an encoder must match its type"
   check (!(Store.empty.insert (Lossy.mk "hi")).isOk) "decoding must preserve the value"
-  let good : Checked := ⟨"good", by native_decide⟩
+  let good : Checked := ⟨"good", by decide⟩
   let refined ← IO.ofExcept (do
     (← Store.empty.insert good).insertValue "main" (.make (toString ``Checked.mk) #[("text", .str "")]))
   check ((← IO.ofExcept (refined.query Checked)).map (·.text) == #["good"]) "objects that fail a proof do not belong to the type"

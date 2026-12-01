@@ -80,7 +80,7 @@ inductive Registry : List String → Type where
 /-- The host names the mount and grants capabilities explicitly at registration. -/
 def Registry.register (r : Registry names) (name : String) (grants : List Capability)
     (m : Module grants) (fresh : name ∉ names := by decide)
-    (valid : validName name = true := by native_decide) : Registry (name :: names) :=
+    (valid : validName name = true := by decide) : Registry (name :: names) :=
   let query db := m.query (context name m.objects db)
   let action := m.action.map fun a db args => do
     let (out, additions) ← a.run (context name m.objects db) args
