@@ -1,6 +1,5 @@
 import PuddingDB.File
-import PuddingDB.Store
-import PuddingDB.Fallback
+import PuddingDB.Record
 import Std.Data.HashMap
 
 /-! An append-only file of content-addressed nodes. Links are distances back in the file.
@@ -11,87 +10,7 @@ updated one copy at a time. Nodes follow, and nothing before the committed lengt
 namespace PuddingDB.Log
 open Merkle
 
-inductive Record where
-  | atom (atom : Atom)
-  | full (hash : Hash) (edges : List Edge)
-  | fallback (hash : Hash) (depth older : Nat) (delta : Fallback.Delta Edge)
-  deriving Inhabited
-
 def maxDepth := 16
-
-/-! ### Encoding -/
-
-partial def putNat (out : ByteArray) (n : Nat) : ByteArray :=
-  if n < 128 then out.push n.toUInt8 else putNat (out.push (n % 128 + 128).toUInt8) (n / 128)
-
-private def putAtom (out : ByteArray) (a : Atom) : ByteArray := out.push a.kind.toByte ++ a.text.toUTF8
-
-private def putLink (self : Nat) (out : ByteArray) : Link → ByteArray
-  | .at offset => putNat out ((self - offset) * 2)
-  | .atom a => putAtom (putNat out (a.text.utf8ByteSize * 2 + 1)) a
-
-private def putEdge (self : Nat) (out : ByteArray) (e : Edge) : ByteArray :=
-  putLink self (putLink self out e.1) e.2
-
-def Record.encode (self : Nat) : Record → ByteArray
-  | .atom a => putAtom (putNat (ByteArray.mk #[1]) a.text.utf8ByteSize) a
-  | .full h edges => edges.foldl (putEdge self) (putNat (putHash (ByteArray.mk #[2]) h) edges.length)
-  | .fallback h depth older d =>
-    let out := putNat (putNat (putHash (ByteArray.mk #[3]) h) depth) (self - older)
-    let out := d.removed.foldl putNat (putNat out d.removed.length)
-    d.added.foldl (fun out (i, e) => putEdge self (putNat out i) e) (putNat out d.added.length)
-
-/-- Reading fails if the bytes end early. The caller then supplies more. -/
-abbrev Parser := ReaderT ByteArray (StateT Nat Option)
-
-private def take (size : Nat) : Parser Nat := do
-  let start ← get
-  guard (start + size ≤ (← read).size)
-  set (start + size)
-  return start
-
-private def getByte : Parser UInt8 := do return (← read).get! (← take 1)
-
-private partial def getNat (scale value : Nat := 0) : Parser Nat := do
-  let b ← getByte
-  let value := value + ((b.toNat % 128) <<< scale)
-  if b < 128 then return value else getNat (scale + 7) value
-
-private def getAtom (size : Nat) : Parser Atom := do
-  let some kind := Kind.ofByte? (← getByte) | failure
-  let start ← take size
-  let some text := String.fromUTF8? ((← read).extract start (start + size)) | failure
-  return ⟨kind, text⟩
-
-/-- Links only point backwards, so following them always ends. -/
-private def getBack (self distance : Nat) : Parser Nat := do
-  guard (0 < distance && distance ≤ self)
-  return self - distance
-
-private def getLink (self : Nat) : Parser Link := do
-  let n ← getNat
-  if n % 2 == 1 then return .atom (← getAtom (n / 2)) else return .at (← getBack self (n / 2))
-
-private def getEdge (self : Nat) : Parser Edge := do return (← getLink self, ← getLink self)
-
-private def getMany (get : Parser α) : Parser (List α) := do
-  let mut result := #[]
-  for _ in [0:← getNat] do result := result.push (← get)
-  return result.toList
-
-def Record.decode (self : Nat) : Parser Record := do
-  match ← getByte with
-  | 1 => return .atom (← getAtom (← getNat))
-  | 2 =>
-    let h := getHash (← read) (← take 32)
-    return .full h (← getMany (getEdge self))
-  | 3 =>
-    let h := getHash (← read) (← take 32)
-    let depth ← getNat
-    let older ← getBack self (← getNat)
-    let removed ← getMany getNat
-    return .fallback h depth older ⟨removed, ← getMany do return (← getNat, ← getEdge self)⟩
-  | _ => failure
 
 /-! ### The index used by writers
 

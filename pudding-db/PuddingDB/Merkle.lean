@@ -47,23 +47,22 @@ structure Atom where
   text : String := ""
   deriving DecidableEq, Hashable, Inhabited, Repr
 
-def putWord (out : ByteArray) (word : UInt64) : ByteArray := Id.run do
-  let mut out := out
-  for i in [0:8] do out := out.push (word >>> (56 - 8 * i).toUInt64).toUInt8
-  return out
+def putWord (out : ByteArray) (w : UInt64) : ByteArray :=
+  let byte := fun (shift : UInt64) => (w >>> shift).toUInt8
+  ((((((((out.push (byte 56)).push (byte 48)).push (byte 40)).push (byte 32)).push (byte 24)).push (byte 16)).push
+    (byte 8)).push (byte 0))
 
-def getWord (bytes : ByteArray) (start : Nat) : UInt64 := Id.run do
-  let mut word : UInt64 := 0
-  for i in [0:8] do word := (word <<< 8) ||| (bytes.get! (start + i)).toUInt64
-  return word
+def getWord (bytes : ByteArray) (start : Nat) : UInt64 :=
+  let byte := fun (i : Nat) (scale : UInt64) => (bytes.get! (start + i)).toUInt64 * scale
+  byte 0 0x100000000000000 + byte 1 0x1000000000000 + byte 2 0x10000000000 + byte 3 0x100000000 +
+    byte 4 0x1000000 + byte 5 0x10000 + byte 6 0x100 + byte 7 1
 
 def putHash (out : ByteArray) (h : Hash) : ByteArray :=
   putWord (putWord (putWord (putWord out (h >>> 192).toUInt64) (h >>> 128).toUInt64) (h >>> 64).toUInt64) h.toUInt64
 
-def getHash (bytes : ByteArray) (start : Nat) : Hash := Id.run do
-  let mut h := 0
-  for i in [0:4] do h := (h <<< 64) ||| (getWord bytes (start + 8 * i)).toNat
-  return h
+def getHash (bytes : ByteArray) (start : Nat) : Hash :=
+  let word := fun (i : Nat) => (getWord bytes (start + 8 * i)).toNat
+  (word 0 <<< 192) + (word 1 <<< 128) + (word 2 <<< 64) + word 3
 
 def sha256 (bytes : ByteArray) : Hash := getHash (Leancrypto.Sha256.hash bytes) 0
 

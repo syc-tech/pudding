@@ -150,6 +150,13 @@ Lean proves these facts, using only its standard axioms:
 | `empty_matches_every_sequence` | The empty sequence matches every sequence type. |
 | `Merkle.nodeHash_perm` | The order of a node's edges cannot change its hash. |
 | `Delta.make?_exact` | Stored differences always rebuild exactly the node they stand for. |
+| `Model.meets_putValue` | Storing a value gives its own hash, which depends only on the value, and a link that holds it. |
+| `Model.getValue_putValue` | Reading a stored canonical value always succeeds and gives exactly that value, whatever is stored later. |
+| `Tree.meets_build`, `Tree.meets_update` | Building or updating a hash tree gives the one correct tree for its contents. |
+| `Tree.Holds.hash`, `Tree.rootHash_perm` | A tree's hash depends only on its contents, not on their order or on earlier changes. |
+| `Tree.reads_find?`, `Tree.reads_entries` | Finding a key and listing a tree always succeed. They give the right entries. |
+| `Record.decode_encode` | Decoding an encoded record gives it back exactly, whatever bytes are around it. |
+| `Record.decode_part` | Decoding only the start of a record either fails, so the log reads more, or gives the right record. |
 | `Graph.mem_ofList` | Building a graph neither loses nor adds triples. |
 | `Graph.mem_find` | A lookup returns exactly the triples that fit its pattern. |
 | `Stored.mem_lookup` | Each question the solver asks returns exactly the stored facts that fit. |
@@ -158,10 +165,24 @@ Lean proves these facts, using only its standard axioms:
 The Datalog search does not need to be trusted. Each fact is checked before it
 is added, and a final check confirms that none are missing.
 
+The code for values and hash trees is written once, over a small set of
+operations in `Store.lean`. The database runs it on the log, and the theorems
+run the same code on `Model.lean`, a pure model of the log. They hold for any
+record sizes and any suggestions from the index. The theorems about reading
+start from a value or tree that was stored correctly. The theorems about
+writing say what is true *if* a write succeeds. A write can fail, for example
+if two different nodes have the same hash.
+
+The log uses `IO`, which Lean cannot reason about, so it is **not proved that
+the log behaves like the model**. The storage tests run the same tree edits on
+both and compare the results. They also check that the model does not always
+fail, and compare one value's hash with a result computed separately in Python.
+
 These parts are tested, but not proved:
 
-- reading and writing the file, crash recovery and the hash index
-- hash trees, commits, pointers and conflict checks
+- that the log behaves like the model, including its file access, caches,
+  index, use of fallbacks and crash recovery
+- commits, pointers and conflict checks, which use the proved trees and values
 - loading a view's objects and triples from the file
 - turning Lean types into patterns, and encoding and decoding values
 - turning Datalog into lookups, and SQL
