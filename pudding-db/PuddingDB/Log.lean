@@ -262,6 +262,7 @@ def Log.store (log : Log) : Store IO where
   atom? := log.atom?
   node offset := return (← log.node offset).edges
   hash := log.hash
+  atomHash := log.atomHash
   putAtom := log.putAtom
   putNode edges older := log.putNode edges older
 

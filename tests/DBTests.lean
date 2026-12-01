@@ -256,6 +256,10 @@ def main : IO Unit := IO.FS.withTempDir fun dir => do
     check ((← conflicts a #[{ scope := "main", add := #[.int 4], remove := #[.int 1] }] #[]) == #["main"]) "competing replacements conflict"
     check ((← commit a #[{ scope := "main", add := #[.int 3], remove := #[.int 1] }] #[⟨"main", "p", some two⟩]) == b)
       "edits with the same result agree"
+    check ((← commit a #[{ scope := "main", add := #[.int 1] }] #[]) == b)
+      "adding what the base already had does not bring it back"
+    check ((← commit a #[{ scope := "main", remove := #[.int 3] }] #[]) == b)
+      "removing what the base never had does not remove it"
     check ((← conflicts a #[{ scope := "main", add := #[.int 9] }] #[⟨"main", "p", some ⟨.int 7, none⟩⟩]) == #["main"])
       "competing pointer moves conflict"
     check ((← conflicts a #[] #[⟨"main", "p", none⟩]) == #["main"]) "deleting a moved pointer conflicts"

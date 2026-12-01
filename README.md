@@ -160,6 +160,12 @@ Lean proves these facts, using only its standard axioms:
 | `Repo.commit_exact` | If a commit succeeds, its state is exactly the old one with the requested changes (`State.after`), and every change was allowed (`State.Allows`). Reading the commit gives exactly its details. The version it started from still means the same. All of this holds whatever is stored later. |
 | `Repo.reads_members`, `reads_hasMember`, `reads_pointer`, `reads_pointers`, `reads_objects` | Reading a version always succeeds. It gives exactly its members, pointers, layouts and objects. |
 | `Repo.HoldsState.same_hash` | Versions with the same members and pointers have the same state hash, in any database and after any changes. |
+| `Value.eq_of_beq` and the `LawfulBEq Value` instance | `==` is true exactly when two values are equal. |
+| `Repo.reads_plan` | Planning a commit always gives an answer. It reports a conflict exactly when `State.Conflict` holds, and an invalid proposal exactly when it is not `Valid`. Otherwise, the edits left to make give exactly `State.merge`, and are all allowed. |
+| `Repo.publish_exact` | If planning finds no problem and the commit succeeds, the new version is exactly the merge. |
+| `loadState_exact`, `loadState_clash` | Loading a view gives exactly the objects and triples that can be reached from the visible scopes. It fails only if two different visible values have the same hash, and then it always fails. |
+| `View.mem_select` | A type query over an exact view returns exactly the visible values that match. |
+| `Stored.holds_exact` | With an exact view, Datalog starts from exactly the visible triples and type matches. |
 | `Graph.mem_ofList` | Building a graph neither loses nor adds triples. |
 | `Graph.mem_find` | A lookup returns exactly the triples that fit its pattern. |
 | `Stored.mem_lookup` | Each question the solver asks returns exactly the stored facts that fit. |
@@ -168,8 +174,13 @@ Lean proves these facts, using only its standard axioms:
 The Datalog search does not need to be trusted. Each fact is checked before it
 is added, and a final check confirms that none are missing.
 
-The code for values, hash trees, versions and commits is written once, over a
-small set of operations in `Store.lean`. The database runs it on the log, and the theorems
+A merge is defined in `Merge.lean` by comparing three versions: the one an
+author started from (`base`), that version with their edits (`mine`), and the
+current one (`now`). Wherever `mine` is the same as `base`, the merge keeps
+`now`. Everywhere else, it uses `mine`.
+
+The code for values, hash trees, versions, commits, merges and loading views is
+written once, over a small set of operations in `Store.lean`. The database runs it on the log, and the theorems
 run the same code on `Model.lean`, a pure model of the log. They hold for any
 record sizes and any suggestions from the index. The theorems about reading
 start from a value, tree or version that was stored correctly. The theorems about
@@ -185,16 +196,17 @@ These parts are tested, but not proved:
 
 - that the log behaves like the model, including its file access, caches,
   index, use of fallbacks and crash recovery
-- publishing a commit, which makes it the current version
-- conflict checks, which choose the changes that a commit is asked to make
-- listing a version's scopes, and finding an older version
-- loading a view's objects and triples from the file
+- the steps around planning and making a commit: locking, finding the base
+  version, opening the log, and making the new commit the current version
+- finding an older version, and building the reply when a client reads one
+- deciding which scopes a caller may see
 - turning Lean types into patterns, and encoding and decoding values
 - turning Datalog into lookups, and SQL
 - whether the Datalog search always finishes
 
-The proofs about storing and reading never assume that different things have
-different hashes. When a commit removes a value, or moves or deletes a pointer,
+The proofs about storing, reading and merging never assume that different
+things have different hashes. Loading a view fails if two different visible
+values have the same hash, so neither is left out without an error. When a commit removes a value, or moves or deletes a pointer,
 it also checks that it found the right object or name, not only one with the
 same hash. If two hashes were ever equal, the commit would fail instead of
 changing the wrong thing. Tests check this by pretending that some hashes are
@@ -202,8 +214,9 @@ equal.
 
 Equal values have equal hashes. The reverse cannot be proved, because it
 assumes that SHA-256 has no collisions. Writes compare the contents whenever a
-hash already exists, so a collision between stored nodes is an error. Queries
-compare hashes. We also have to trust the C code, Lean's compiler and runtime,
+hash already exists, so a collision between stored nodes is an error. Datalog
+compares hashes. Objects in a view cannot share one, but the proofs do not rule
+out a constructor or edge name having the same hash as something else. We also have to trust the C code, Lean's compiler and runtime,
 and the operating system. `lake test` builds all the proofs.
 
 ## Serve the docs site

@@ -1,4 +1,4 @@
-import PuddingDB.Graph
+import PuddingDB.Load
 import PuddingDB.Repo
 import PuddingDB.Fixpoint
 
@@ -17,55 +17,18 @@ structure View where
 
 namespace View
 
-private structure Builder where
-  objects : Array (Hash × Value) := #[]
-  values : Std.HashMap Hash Value := {}
-  triples : List Triple := []
+def ofLoaded (b : Loaded) : View := { objects := b.objects, values := b.values, triples := b.triples }
 
-private def Builder.add (b : Builder) (h : Hash) (value : Value) (pairs : List Pair) : Builder :=
-  if b.values.contains h then b
-  else { objects := b.objects.push (h, value), values := b.values.insert h value,
-         triples := pairs.foldl (fun ts (e, c) => ⟨h, e, c⟩ :: ts) b.triples }
+private partial def visit (value : Value) : StateM Loaded Unit := do
+  unless (← get).values.contains value.hash do
+    for (_, arg) in value.edges?.getD [] do visit arg
+    modify (·.add ⟨.at 0, value.hash⟩ value value.pairs)
 
-private def Builder.view (b : Builder) : View :=
-  { objects := b.objects, values := b.values, triples := b.triples }
-
-/-- The definition of a view: visit each value, computing every hash. -/
-private partial def visit (value : Value) : StateM Builder Unit := do
-  let edges := value.edges?.getD []
-  for (_, arg) in edges do visit arg
-  let pairs := if value.edges?.isNone then [] else
-    (atomHash headEdge, atomHash value.head) :: edges.map fun (name, arg) => (atomHash name, arg.hash)
-  modify (·.add value.hash value pairs)
-
-def ofValues (values : Array Value) : View :=
-  (((values.forM visit) : StateM Builder Unit).run {}).2.view
-
-/-- Read stored triples, using their stored hashes. -/
-private partial def read (log : Log) (stored : Stored) : StateT Builder IO Value := do
-  if let some value := (← get).values[stored.hash]? then return value
-  let mut pairs := []
-  let value ← match ← log.atom? stored.link, stored.link with
-    | none, .at offset => do
-      let (head, edges) ← (readEdges log.store offset : IO _)
-      pairs := [(← log.atomHash headEdge, ← log.atomHash head)]
-      let mut args := []
-      for (name, child) in edges do
-        let child ← log.stored child
-        pairs := (← log.atomHash name, child.hash) :: pairs
-        args := (name, ← read log child) :: args
-      let some value := assemble? head args | throw (IO.userError "damaged database: invalid value")
-      pure value
-    | _, _ => (getValue log.store stored.link : IO _)
-  modify (·.add stored.hash value pairs)
-  return value
+/-- A view of some values that are not stored. Tests compare stored views with this. -/
+def ofValues (values : Array Value) : View := ofLoaded ((values.forM visit : StateM Loaded Unit).run {}).2
 
 def load (log : Log) (commit : Repo.Commit) (visible : String → Bool) : IO View := do
-  let mut b : Builder := {}
-  for scope in (← Repo.scopes log commit).filter visible do
-    for object in ← Repo.scopeObjects log commit scope do
-      b := (← (read log object).run b).2
-  return b.view
+  return ofLoaded (← loadState log.store commit.state visible)
 
 /-- The visible objects whose structure matches a pattern. -/
 def select (v : View) (schema : Schema) : Array Value :=
@@ -73,6 +36,36 @@ def select (v : View) (schema : Schema) : Array Value :=
 
 def selectHashes (v : View) (schema : Schema) : Std.HashSet Hash :=
   v.objects.foldl (fun hs (h, value) => if schema.accepts 0 value then hs.insert h else hs) ∅
+
+/-- A type query returns exactly the visible values that match. -/
+theorem mem_select {b : Loaded} {visible : Value → Prop} (h : b.Exact visible) (schema : Schema) (v : Value) :
+    v ∈ (ofLoaded b).select schema ↔ visible v ∧ schema.accepts 0 v = true := by
+  simp only [select, ofLoaded, Array.mem_map, Array.mem_filter]
+  constructor
+  · rintro ⟨⟨k, w⟩, ⟨mem, accepts⟩, rfl⟩
+    exact ⟨((h.objects k w).mp mem).1, accepts⟩
+  · rintro ⟨hv, accepts⟩
+    exact ⟨(v.hash, v), ⟨(h.objects _ _).mpr ⟨hv, rfl⟩, accepts⟩, rfl⟩
+
+theorem mem_selectHashes {b : Loaded} {visible : Value → Prop} (h : b.Exact visible) (schema : Schema) (k : Hash) :
+    k ∈ (ofLoaded b).selectHashes schema ↔ ∃ v, visible v ∧ v.hash = k ∧ schema.accepts 0 v = true := by
+  have go : ∀ (xs : List (Hash × Value)) (hs : Std.HashSet Hash),
+      k ∈ xs.foldl (fun hs (h, value) => if schema.accepts 0 value then hs.insert h else hs) hs ↔
+        (∃ v, (k, v) ∈ xs ∧ schema.accepts 0 v = true) ∨ k ∈ hs := by
+    intro xs
+    induction xs with
+    | nil => simp
+    | cons x xs ih =>
+      intro hs
+      obtain ⟨a, w⟩ := x
+      rw [List.foldl_cons, ih]
+      by_cases accepts : schema.accepts 0 w = true
+      · simp only [accepts, ↓reduceIte, Std.HashSet.mem_insert, beq_iff_eq, List.mem_cons, Prod.mk.injEq]
+        grind
+      · simp only [accepts, Bool.false_eq_true, ↓reduceIte, List.mem_cons, Prod.mk.injEq]
+        grind
+  simp only [selectHashes, ofLoaded, ← Array.foldl_toList, go, Array.mem_toList_iff, h.objects]
+  simp [and_assoc]
 
 end View
 
@@ -145,6 +138,34 @@ theorem mem_lookup {graph : Graph} {types : Array (Std.HashSet Nat)} {rel : Nat}
         simp only [lookup, stored, ite_true, List.mem_singleton]
       | [], fit | _ :: _ :: _, fit => simp [Fixpoint.fits] at fit
     · contradiction
+
+/-- What each fact means: one of a visible value's triples, or that a visible value matches a type. -/
+def Fact (visible : Value → Prop) (schemas : Array Schema) : Fixpoint.Fact → Prop
+  | ⟨0, [p, e, c]⟩ => ∃ v, visible v ∧ v.hash = p ∧ (e, c) ∈ v.pairs
+  | ⟨k + 1, [x]⟩ => ∃ schema v, schemas[k]? = some schema ∧ visible v ∧ v.hash = x ∧ schema.accepts 0 v = true
+  | _ => False
+
+/-- The solver starts from exactly the facts about the visible values. -/
+theorem holds_exact {b : Loaded} {visible : Value → Prop} (h : b.Exact visible) (schemas : Array Schema)
+    (f : Fixpoint.Fact) :
+    holds (View.ofLoaded b).graph.get (schemas.map (View.ofLoaded b).selectHashes) f = true ↔
+      Fact visible schemas f := by
+  unfold holds Fact
+  split
+  · rename_i p e c
+    have : (View.ofLoaded b).graph.get = Graph.ofList b.triples := rfl
+    rw [this, Std.HashSet.contains_iff_mem, Graph.mem_ofList, h.triples]
+  · rename_i k x
+    rw [Std.HashSet.contains_iff_mem, Array.getD_eq_getD_getElem?, Array.getElem?_map]
+    cases look : schemas[k]? with
+    | none => simp
+    | some schema =>
+      simp only [Option.map_some, Option.getD_some, View.mem_selectHashes h, Option.some.injEq]
+      constructor
+      · rintro ⟨v, hv⟩; exact ⟨schema, v, rfl, hv⟩
+      · rintro ⟨_, v, rfl, hv⟩; exact ⟨v, hv⟩
+  · rename_i not3 not1
+    simp
 
 /-- The database as the solver sees it: lookups only, with nothing copied. -/
 def source (graph : Graph) (types : Array (Std.HashSet Nat)) : Fixpoint.Source where

@@ -34,6 +34,8 @@ structure Store (m : Type → Type) where
   /-- A node's triples, after any fallbacks. -/
   node : Nat → m (List Edge)
   hash : Link → m Hash
+  /-- The same as `Merkle.atomHash`, which the log caches. -/
+  atomHash : Atom → m Hash
   putAtom : Atom → m Stored
   /-- The second argument can suggest a node to fall back to. It must not affect the result's meaning. -/
   putNode : List (Stored × Stored) → Option Nat → m Stored

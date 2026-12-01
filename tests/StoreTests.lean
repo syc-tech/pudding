@@ -363,6 +363,27 @@ private def collisions (dir : System.FilePath) : IO Unit := do
   let state ← putFields store [(⟨.pointers, "s"⟩, root)]
   check (← readPointer store state "s" "a").isNone "looking up one pointer must not find another"
   check ((← readPointers store state "s") == [("b", target)]) "the pointer is listed under its own name"
+  -- If two visible values have one hash, loading a view must fail, and not leave one of them out.
+  let parent := Value.seq #[.str "child", .int 1]
+  let made ← makeCommit log.store none "t" "m" [⟨"s", #[.seq #[.str "a", .str "b"]], #[]⟩, ⟨"t", #[parent], #[]⟩,
+    ⟨"u", #[.str "a"], #[]⟩, ⟨"v", #[.str "b"], #[]⟩] [] none
+  let commit ← readCommit log.store made.link
+  let load := fun (change : Atom → Hash → Hash) (scopes : List String) =>
+    let store : Store IO := { log.store with
+      hash := fun link => do
+        let h ← log.hash link
+        return match ← log.atom? link with
+          | some a => change a h
+          | none => h }
+    loadState store commit.state scopes.contains
+  let clash := fun (change : Atom → Hash → Hash) (scopes : List String) (what : String) => do
+    let message ← failure (load change scopes)
+    check ((message.splitOn "same hash").length > 1) s!"{what}: {message}"
+  check ((← load (fun _ h => h) ["s", "t", "u", "v"]).objects.size == 6) "a view with no clashes"
+  clash pretend ["s"] "two children with one hash"
+  clash pretend ["u", "v"] "two objects with one hash, in different scopes"
+  clash (fun a h => if a == ⟨.str, "child"⟩ then parent.hash else h) ["t"] "a value with its child's hash"
+  check ((← load pretend ["u"]).objects.size == 1) "a hidden value cannot clash"
 
 private def copy (source target : System.FilePath) : IO Unit := do
   IO.FS.writeBinFile target (← IO.FS.readBinFile source)

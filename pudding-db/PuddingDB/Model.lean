@@ -73,6 +73,7 @@ def store (layout : Layout) : Store Run where
   hash link := fun s => match s.hash? link with
     | some h => .ok (h, s)
     | none => .error "there is no record"
+  atomHash a := pure (Merkle.atomHash a)
   putAtom a :=
     if a.text.utf8ByteSize ≤ maxInline then pure ⟨.atom a, atomHash a⟩ else place layout (.atom a)
   putNode edges _ := place layout (.node (nodeOf edges).1 (nodeOf edges).2)
@@ -289,6 +290,9 @@ theorem reads_stored {s : Model} {layout : Layout} {x : Stored} (h : s.Valid x) 
   refine .bind (mid := (· = x.hash)) ⟨x.hash, ?_, rfl⟩ fun a ha => .pure (by simp [ha])
   unfold Valid at h
   simp [store, h]
+
+theorem reads_atomHash {s : Model} {layout : Layout} (a : Atom) :
+    Reads ((store layout).atomHash a) s (· = Merkle.atomHash a) := .pure rfl
 
 theorem meets_stored {s : Model} {layout : Layout} {link : Link} :
     Meets ((store layout).stored link) s fun r t => t = s ∧ r.link = link ∧ s.Valid r := by

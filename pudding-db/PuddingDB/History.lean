@@ -57,6 +57,7 @@ def Version.store (v : Version) : Log.Store IO :=
     let fail := fun {α : Type} (message : String) => (throw (IO.userError message) : IO α)
     let missing := fun {α : Type} => fail (α := α) "there is no database"
     { fail, atom? := fun _ => missing, node := fun _ => missing, hash := fun _ => missing,
+      atomHash := fun _ => missing,
       putAtom := fun _ => missing, putNode := fun _ _ => missing }
 
 def Version.id (v : Version) : String := (v.commit.map fun c => hexId c.hash).getD emptyId

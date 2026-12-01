@@ -298,6 +298,70 @@ theorem Holds.mono {s t : Model} (le : s.Le t) {link : Link} {value : Value} (h 
     exact .node edges (le _ _ found) perm (le.atomAt? edge) (le.atomAt? head)
       (fun p hp => le.atomAt? (names p hp)) ih
 
+/-- Read a held value's constructor, and its other edges in some order. -/
+theorem reads_readEdges {s : Model} {layout : Layout} (good : s.Good) {i : Nat} {h : Hash} {links : List Edge}
+    {value : Value} {first : Edge} {parts : List (Edge × Atom × Value)}
+    (edges : value.edges? = some (parts.map Prod.snd)) (found : s.objects i = some (.node h links))
+    (perm : links.Perm (first :: parts.map Prod.fst)) (edge : s.atomAt? first.1 = some headEdge)
+    (head : s.atomAt? first.2 = some value.head) (names : ∀ p ∈ parts, s.atomAt? p.1.1 = some p.2.1) :
+    Reads (readEdges (store layout) i) s (fun r => r.1 = value.head ∧ ∃ order : List (Edge × Atom × Value),
+      order.Perm parts ∧ r.2 = order.map fun p => (p.2.1, p.1.2)) ∧
+    ∀ p ∈ parts, p.1.2.rank < Link.rank (.at i) := by
+  -- The names of the edges, as they are read.
+  let name : Edge → Atom := fun e => (s.atomAt? e.1).getD default
+  have named : ∀ p ∈ parts, name p.1 = p.2.1 := fun p hp => by simp [name, names p hp]
+  have nameFirst : name first = headEdge := by simp [name, edge]
+  have atoms : ∀ e ∈ links, s.atomAt? e.1 = some (name e) := by
+    intro e he
+    rcases List.mem_cons.mp (perm.mem_iff.mp he) with rfl | he
+    · simp [name, edge]
+    · obtain ⟨p, hp, rfl⟩ := List.mem_map.mp he
+      simp [name, names p hp]
+  have notHead : ∀ p ∈ parts, (p.2.1.kind == .head) = false := fun p hp =>
+    edge_not_head edges (List.mem_map_of_mem hp)
+  have all : (links.map fun e => (name e, e.2)).Perm
+      ((headEdge, first.2) :: parts.map fun p => (p.2.1, p.1.2)) := by
+    refine (perm.map _).trans (.of_eq ?_)
+    simp only [List.map_cons, nameFirst, List.map_map]
+    congr 1
+    exact List.map_congr_left fun p hp => by simp [named p hp]
+  have heads : (links.map fun e => (name e, e.2)).filter (·.1.kind == .head) = [(headEdge, first.2)] := by
+    rw [← List.perm_singleton]
+    refine (all.filter _).trans (.of_eq ?_)
+    rw [List.filter_cons_of_pos (by rfl), List.filter_eq_nil_iff.mpr]
+    intro e he
+    obtain ⟨p, hp, rfl⟩ := List.mem_map.mp he
+    simp [notHead p hp]
+  have rest : ((links.map fun e => (name e, e.2)).filter (!·.1.kind == .head)).Perm
+      (parts.map fun p => (p.2.1, p.1.2)) := by
+    refine (all.filter _).trans (.of_eq ?_)
+    rw [List.filter_cons_of_neg (by simp [headEdge]), List.filter_eq_self.mpr]
+    intro e he
+    obtain ⟨p, hp, rfl⟩ := List.mem_map.mp he
+    simp [notHead p hp]
+  constructor
+  · refine .bind (reads_node found).2 fun a ha => ?_
+    subst ha
+    refine .bind (Reads.mapM (g := fun e => (name e, e.2)) fun e he => ?_) fun a ha => ?_
+    · refine .bind (reads_atom? (atoms e he)) fun a ha => ?_
+      subst ha
+      exact .pure rfl
+    · subst ha
+      simp only [heads]
+      refine .bind (reads_atom? head) fun a ha => ?_
+      subst ha
+      exact .pure ⟨rfl, perm_map rest rfl⟩
+  · intro p hp
+    have := ((good.node _ _ _ found).1 p.1
+      (perm.mem_iff.mpr (List.mem_cons_of_mem _ (List.mem_map_of_mem hp)))).2
+    cases h : p.1.2 with
+    | atom => simp [Link.rank]
+    | «at» j =>
+      rw [h] at this
+      simp only [Below] at this
+      simp only [Link.rank]
+      omega
+
 /-- Reading a held value always succeeds, and gives exactly that value. -/
 theorem reads_getValue {s : Model} {layout : Layout} (good : s.Good) {link : Link} {value : Value}
     (h : s.Holds link value) (canonical : value.canonical = true) :
@@ -313,69 +377,16 @@ theorem reads_getValue {s : Model} {layout : Layout} (good : s.Good) {link : Lin
     rw [getValue]
     refine .bind (reads_node found).1 fun a ha => ?_
     subst ha
-    have below := (good.node _ _ _ found).1
-    -- The names of the edges, as they are read.
-    let name : Edge → Atom := fun e => (s.atomAt? e.1).getD default
-    have named : ∀ p ∈ parts, name p.1 = p.2.1 := fun p hp => by simp [name, names p hp]
-    have nameFirst : name first = headEdge := by simp [name, edge]
-    have atoms : ∀ e ∈ links, s.atomAt? e.1 = some (name e) := by
-      intro e he
-      rcases List.mem_cons.mp (perm.mem_iff.mp he) with rfl | he
-      · simp [name, edge]
-      · obtain ⟨p, hp, rfl⟩ := List.mem_map.mp he
-        simp [name, names p hp]
-    have notHead : ∀ p ∈ parts, (p.2.1.kind == .head) = false := fun p hp =>
-      edge_not_head edges (List.mem_map_of_mem hp)
-    have all : (links.map fun e => (name e, e.2)).Perm
-        ((headEdge, first.2) :: parts.map fun p => (p.2.1, p.1.2)) := by
-      refine (perm.map _).trans (.of_eq ?_)
-      simp only [List.map_cons, nameFirst, List.map_map]
-      congr 1
-      exact List.map_congr_left fun p hp => by simp [named p hp]
-    have heads : (links.map fun e => (name e, e.2)).filter (·.1.kind == .head) = [(headEdge, first.2)] := by
-      rw [← List.perm_singleton]
-      refine (all.filter _).trans (.of_eq ?_)
-      rw [List.filter_cons_of_pos (by rfl), List.filter_eq_nil_iff.mpr]
-      intro e he
-      obtain ⟨p, hp, rfl⟩ := List.mem_map.mp he
-      simp [notHead p hp]
-    have rest : ((links.map fun e => (name e, e.2)).filter (!·.1.kind == .head)).Perm
-        (parts.map fun p => (p.2.1, p.1.2)) := by
-      refine (all.filter _).trans (.of_eq ?_)
-      rw [List.filter_cons_of_neg (by simp [headEdge]), List.filter_eq_self.mpr]
-      intro e he
-      obtain ⟨p, hp, rfl⟩ := List.mem_map.mp he
-      simp [notHead p hp]
-    have readEdges : Reads (readEdges (store layout) i) s
-        (· = (value.head, (links.map fun e => (name e, e.2)).filter (!·.1.kind == .head))) := by
-      refine .bind (reads_node found).2 fun a ha => ?_
-      subst ha
-      refine .bind (Reads.mapM (g := fun e => (name e, e.2)) fun e he => ?_) fun a ha => ?_
-      · refine .bind (reads_atom? (atoms e he)) fun a ha => ?_
-        subst ha
-        exact .pure rfl
-      · subst ha
-        simp only [heads]
-        refine .bind (reads_atom? head) fun a ha => ?_
-        subst ha
-        exact .pure rfl
-    refine .bind readEdges fun a ha => ?_
-    subst ha
-    -- Each edge that is left belongs to one part, and reading its child gives that part's value.
-    obtain ⟨order, orderPerm, eq⟩ := perm_map rest rfl
+    obtain ⟨read, back⟩ := reads_readEdges (layout := layout) good edges found perm edge head names
+    refine .bind read fun r hr => ?_
+    obtain ⟨readHead, readRest⟩ := r
+    obtain ⟨rfl, order, orderPerm, eq⟩ := hr
     refine .bind (mid := (· = order.map Prod.snd)) ?_ fun args ha => ?_
-    · simp only [eq]
+    · simp only at eq
+      simp only [eq]
       refine Reads.mapM_map fun p hp => ?_
       have hp : p ∈ parts := orderPerm.mem_iff.mp hp
-      have : p.1.2.rank < Link.rank (.at i) := by
-        have := (below p.1 (perm.mem_iff.mpr (List.mem_cons_of_mem _ (List.mem_map_of_mem hp)))).2
-        cases h : p.1.2 with
-        | atom => simp [Link.rank]
-        | «at» j =>
-          rw [h] at this
-          simp only [Below] at this
-          simp only [Link.rank]
-          omega
+      have := back p hp
       simp only [this, ↓reduceDIte]
       refine .bind (ih p hp (canonical_edge edges canonical (List.mem_map_of_mem hp))) fun a ha => ?_
       subst ha

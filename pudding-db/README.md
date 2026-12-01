@@ -142,10 +142,11 @@ A transaction supplies a base ID, a message, and a list of
 are lists of member values, and both are required, even when empty. Only
 differences from the base count as edits. Additions merge with concurrent
 commits. Removing a member that a concurrent commit has already removed is a
-conflict, unless both edits have the same result. A replacement removes the old
+conflict, unless all of your edits to that scope have already been made. A replacement removes the old
 value and adds the new one, so competing replacements conflict. A conflict
 rejects the whole transaction with `error: "conflict"` and puts the current
-head and the conflicting scopes in `detail`. The database does not know about
+head and the conflicting scopes in `detail`. An invalid transaction is always
+reported as invalid, even if it also conflicts. The database does not know about
 application keys, so it can't detect two additions with the same ID. Set
 `strict: true` to require the base to equal HEAD. The CMS uses strict commits because plugins can read many
 objects before writing. A no-op returns the current head.
@@ -162,8 +163,10 @@ That ID always means the empty version. The single linear history is in
 
 Publishing uses an OS lock and returns only after the commit is on disk. Each
 request opens the database again. Queries load every object the caller may see
-in that version, whatever the length of the history. A commit also loads the
-current members, to check for conflicts. There are no named branches.
+in that version, whatever the length of the history. To
+check for conflicts, a commit loads the members of each scope that it changes.
+It also loads the base's members, unless the base has the same stored state.
+There are no named branches.
 
 From the repository root, exercise concurrent clients, restart persistence,
 authorization, SQL and recursive Datalog with:
