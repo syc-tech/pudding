@@ -49,7 +49,7 @@ where
         pages := pages.push (← IO.ofExcept (Markdown.importPage path source fallback))
     return pages
 
-def databasePath := PuddingDB.History.archivePath
+def databasePath := PuddingDB.History.currentPath
 
 structure Workspace where
   base : String
@@ -62,8 +62,8 @@ def checkout (root : System.FilePath) : IO Workspace := do
     let view ← c.checkout
     let data ← IO.ofExcept (PuddingDB.History.applyChanges .empty view.changes)
     return ⟨view.id, data, view.parent.isSome || !data.isEmpty, some c⟩
-  let j ← PuddingDB.History.Journal.load root
-  return ⟨j.head, j.data, (← (databasePath root).pathExists) || !j.data.isEmpty, none⟩
+  let head ← PuddingDB.History.Head.load root
+  return ⟨head.id, head.state, (← (databasePath root).pathExists) || !head.state.isEmpty, none⟩
 
 def Workspace.publish (w : Workspace) (root : System.FilePath) (next : PuddingDB.Store)
     (author message : String) : IO (Except String String) := do

@@ -1,4 +1,5 @@
 import PuddingDB.Query
+import PuddingDB.Fixpoint
 
 namespace PuddingDB.Datalog
 open Lean History Query
@@ -59,16 +60,6 @@ private def parseTerm (term : Json) : Except String Term :=
   | none, .str s => .ok (.const (.str (if s.startsWith "$$" then (s.drop 1).toString else s)))
   | none, _ => .const <$> Value.fromJson? term
 
-/-- A rule whose constants are values, so that equality does not depend on their JSON spelling. -/
-private structure Compiled where
-  relation : String
-  head : Array Term
-  body : Array (String × Array Term)
-
-private def compileRule (r : Rule) : Except String Compiled := do
-  return ⟨r.head.relation, ← r.head.terms.mapM parseTerm,
-    ← r.body.mapM fun a => do return (a.relation, ← a.terms.mapM parseTerm)⟩
-
 private def compile (p : Program) : Except String (Array Rule) := do
   let mut arities : Std.HashMap String Nat := {}
   for s in p.sources do
@@ -87,74 +78,62 @@ private def compile (p : Program) : Except String (Array Rule) := do
     unless (vars r.head).all bound.contains do throw "Unbound head variable"
     return { r with body := joinOrder r.body }
 
-private abbrev Tuple := Array Value
-private abbrev Binding := Std.HashMap String Value
-private abbrev Relations := Std.HashMap String (Std.HashSet Tuple)
+/-- The proved solver works on numbers, so give each distinct value and relation name its own number. -/
+private structure Symbols where
+  ids : Std.HashMap Value Nat := {}
+  values : Array Value := #[]
 
-private def unify (terms : Array Term) (tuple : Tuple) (binding : Binding) : Option Binding := do
-  let mut env := binding
-  for (term, value) in terms.zip tuple do
-    match term with
-    | .const known => guard (known == value)
-    | .var name => match env.get? name with
-      | some old => guard (old == value)
-      | none => env := env.insert name value
-  return env
+private abbrev Numbering := StateT Symbols (Except String)
 
-private structure Evaluation where
-  rows : Array Tuple
-  rounds : Nat
-  comparisons : Nat
+private def number (value : Value) : Numbering Nat := do
+  if let some id := (← get).ids[value]? then return id
+  modifyGet fun s => (s.values.size, ⟨s.ids.insert value s.values.size, s.values.push value⟩)
 
-private def evaluate (p : Program) (rules : Array Compiled) (aliases : Aliases) (source : Query.Source) :
-    Except String Evaluation := do
-  let mut rels : Relations := {}
+private def numberAtom (names : List String) (a : Atom) : Numbering Fixpoint.Atom := do
+  let args ← a.terms.toList.mapM fun term => do
+    match ← parseTerm term with
+    | .var name => return .var (names.idxOf name)
+    | .const value => return .const (← number value)
+  return ⟨← number (.str a.relation), args⟩
+
+private def numberRule (r : Rule) : Numbering Fixpoint.Rule := do
+  let names := (r.body.flatMap vars).toList.eraseDups
+  return ⟨← numberAtom names r.head, ← r.body.toList.mapM (numberAtom names)⟩
+
+private def sourceFacts (p : Program) (aliases : Aliases) (source : Query.Source) : Numbering (List Fixpoint.Fact) := do
+  let mut facts := []
   for s in p.sources do
-    let mut tuples : Std.HashSet Tuple := {}
+    let relation ← number (.str s.relation)
     for row in source (← resolveType aliases s.type) do
-      tuples := tuples.insert (← s.fields.mapM (field row))
-    rels := rels.insert s.relation tuples
-  let mut comparisons := 0
-  let mut rounds := 0
-  repeat
-    let mut changed := false
-    rounds := rounds + 1
-    for r in rules do
-      let mut bindings : Array Binding := #[{}]
-      for (relation, terms) in r.body do
-        let mut next := #[]
-        let tuples := rels.getD relation {}
-        for env in bindings do
-          for tuple in tuples do
-            comparisons := comparisons + 1
-            if comparisons > 500000 then throw "Datalog join work limit exceeded"
-            if let some b := unify terms tuple env then
-              next := next.push b
-              if next.size > 20000 then throw "Datalog intermediate row limit exceeded"
-        bindings := next
-      let mut out := rels.getD r.relation {}
-      for env in bindings do
-        let tuple ← r.head.mapM fun
-          | .const value => pure value
-          | .var name => (env.get? name).elim (throw "Unbound head variable") pure
-        unless out.contains tuple do
-          out := out.insert tuple
-          changed := true
-      rels := rels.insert r.relation out
-    unless changed do break
-  return ⟨(rels.getD p.output {}).toArray, rounds, comparisons⟩
+      let args ← s.fields.toList.mapM fun path => do number (← field row path)
+      facts := ⟨relation, args⟩ :: facts
+  return facts
 
-def run (p : Program) (aliases : Aliases) (source : Query.Source) (mode : Mode) : IO (Except String Json) := do
+private def evaluate (p : Program) (rules : Array Rule) (aliases : Aliases) (source : Query.Source)
+    (limit : Option Nat) : Except String (Array (Array Value) × Nat) := do
+  let numbering : Numbering (List Fixpoint.Rule × List Fixpoint.Fact × Nat) := do
+    return (← rules.toList.mapM numberRule, ← sourceFacts p aliases source, ← number (.str p.output))
+  let ((rules, facts, output), symbols) ← numbering.run {}
+  let (result, work) ← Fixpoint.solve rules facts limit
+  let rows := result.val.fold (init := #[]) fun rows f =>
+    if f.rel == output then rows.push (f.args.toArray.map (symbols.values[·]!)) else rows
+  return (rows, work)
+
+/-- Positive programs always finish. An optional limit stops long runs with an error and never returns
+part of an answer. -/
+def run (p : Program) (aliases : Aliases) (source : Query.Source) (mode : Mode)
+    (limit : Option Nat := none) : IO (Except String Json) := do
   let .ok rules := compile p | return (compile p).map fun _ => Json.null
-  let plan := Json.mkObj [("operator", "positiveFixpoint"), ("scans", toJson p.sources),
+  let plan := Json.mkObj [("operator", "checkedFixpoint"), ("scans", toJson p.sources),
     ("rules", toJson rules), ("output", toJson p.output)]
   if mode == .explain then return .ok (Json.mkObj [("plan", plan)])
   let start ← IO.monoNanosNow
-  let result := rules.mapM compileRule >>= fun compiled => evaluate p compiled aliases source
-  let elapsed := (← IO.monoNanosNow) - start
-  return result.map fun e =>
-    if mode == .execute then Json.mkObj [("rows", toJson e.rows)]
-    else Json.mkObj [("plan", plan), ("rows", toJson e.rows), ("returned", toJson e.rows.size),
-      ("rounds", toJson e.rounds), ("tupleComparisons", toJson e.comparisons), ("elapsedNs", toJson elapsed)]
+  match evaluate p rules aliases source limit with
+  | .error e => return .error e
+  | .ok (rows, work) =>
+    let elapsed := (← IO.monoNanosNow) - start
+    if mode == .execute then return .ok (Json.mkObj [("rows", toJson rows)])
+    return .ok (Json.mkObj [("plan", plan), ("rows", toJson rows), ("returned", toJson rows.size),
+      ("steps", toJson work), ("elapsedNs", toJson elapsed)])
 
 end PuddingDB.Datalog

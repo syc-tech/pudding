@@ -165,9 +165,9 @@ def main : IO Unit := IO.FS.withTempDir fun dir => do
   for bad in [Value.ctor "P" ab.reverse, .make "P" #[("a", .int 1), ("a", .int 2)],
       .seq #[.ctor "Q" #[("x", .ctor "P" ab.reverse)]]] do
     check (!(Store.empty.insertValue "main" bad).isOk) "invalid values are rejected, never changed"
-    let j ← IO.ofExcept History.Journal.start
-    let tx : History.Transaction := { base := j.head, message := "m", changes := #[{ scope := "main", add := #[bad] }] }
-    check (!(j.commit "test" tx).isOk) "commits reject invalid values"
+    let head := History.Head.start
+    let tx : History.Transaction := { base := head.id, message := "m", changes := #[{ scope := "main", add := #[bad] }] }
+    check (!(head.reconcile head.state tx).isOk) "commits reject invalid values"
   check (!(Store.empty.insert (Mismatched.mk "hi")).isOk) "an encoder must match its type"
   check (!(Store.empty.insert (Lossy.mk "hi")).isOk) "decoding must preserve the value"
   let good : Checked := ⟨"good", by native_decide⟩
@@ -176,6 +176,13 @@ def main : IO Unit := IO.FS.withTempDir fun dir => do
   check ((← IO.ofExcept (refined.query Checked)).map (·.text) == #["good"]) "objects that fail a proof do not belong to the type"
   check ((schemaOf Checked).refined && !(schemaOf First).refined) "track proof fields"
   check (!(Query.plan "select * from T" (Json.mkObj []) [("T", schemaOf Checked)]).isOk) "SQL rejects proof fields"
+  let x : Fixpoint.Term := .var 0
+  let rules : List Fixpoint.Rule := [⟨⟨1, [x]⟩, [⟨0, [x]⟩]⟩, ⟨⟨2, [x]⟩, [⟨1, [x]⟩]⟩]
+  let (exact, steps) ← IO.ofExcept (Fixpoint.solve rules [⟨0, [5]⟩, ⟨0, [5]⟩])
+  check (exact.val.size == 3 && exact.val.contains ⟨2, [5]⟩) "solve a small program"
+  for limit in [0:steps] do
+    check (!(Fixpoint.solve rules [⟨0, [5]⟩] (some limit)).isOk) "every lower limit is an error, never a partial answer"
+  check (Fixpoint.solve rules [⟨0, [5]⟩] (some steps)).isOk "the limit includes its last step"
   let broken ← IO.ofExcept (Store.empty.insertValue "main" (encode (Broken.mk "x")))
   check (!(broken.query Broken).isOk) "a broken decoder is still an error"
   let flags ← IO.ofExcept (Store.empty.insertValue "main" (.make "Flag.mk" #[("on", encode true), ("tag", .str "$x")]))
@@ -189,11 +196,96 @@ def main : IO Unit := IO.FS.withTempDir fun dir => do
     check (rows.size == expected) s!"Datalog constants: {on.compress} {tag}"
   -- A stored value can look like a revision without affecting history.
   IO.FS.withTempDir fun site => do
-    let fake : History.Revision := ⟨none, none, "x", "fake", #[]⟩
-    let j ← History.Journal.load site
-    let tx : History.Transaction := { base := j.head, message := "m", changes := #[{ scope := "main", add := #[encode fake] }] }
+    let fake : History.Revision := ⟨none, none, "x", "fake", "", #[]⟩
+    let head ← History.Head.load site
+    let tx : History.Transaction := { base := head.id, message := "m", changes := #[{ scope := "main", add := #[encode fake] }] }
     let .ok _ ← History.publish site "test" tx | throw (IO.userError "commit revision-shaped value")
-    check ((← History.Journal.load site).data.contains "main" (encode fake)) "revision-shaped user value"
+    check ((← History.Head.load site).state.contains "main" (encode fake)) "revision-shaped user value"
+  -- Compare every old version with a separate copy saved when that version was created.
+  IO.FS.withTempDir fun site => do
+    let names := #["head", "data:x", "main", ""]
+    let snapshot := fun (s : Store) => s.scopes.map fun scope => (scope, s.roots scope)
+    let publish := fun (changes : Array History.Change) => do
+      let tx : History.Transaction := { base := (← History.Head.load site).id, message := "step", changes }
+      match ← History.publish site "test" tx with
+      | .ok id => return id
+      | .error e => throw (IO.userError s!"publish: {repr e}")
+    let first := (← History.Head.load site).id
+    let mut expected := #[(first, snapshot Store.empty)]
+    let mut model : Std.TreeMap String (Array Value) := {}
+    let mut seed := 12345
+    for step in [0:60] do
+      let mut changes := #[]
+      for scope in names do
+        if scope.isEmpty then continue
+        let old := model.getD scope #[]
+        let mut add := #[]
+        let mut remove := #[]
+        for n in [0:8] do
+          seed := (seed * 1103515245 + 12345) % 2147483648
+          let value := Value.make "Row" #[("id", .int n), ("tags", .seq #[.str scope])]
+          if (seed / 65536) % 3 == 0 then
+            if old.contains value then remove := remove.push value else add := add.push value
+        if step % 7 == 6 then
+          add := #[]
+          remove := old
+        unless add.isEmpty && remove.isEmpty do
+          changes := changes.push ⟨scope, add, remove.reverse⟩
+          let next := old.filter (!remove.contains ·) ++ add
+          model := if next.isEmpty then model.erase scope else model.insert scope next
+      let id ← publish changes
+      let state := (← History.Head.load site).state
+      check (snapshot state == model.toArray) s!"current state after step {step}"
+      unless changes.isEmpty do expected := expected.push (id, model.toArray)
+    let head ← History.Head.load site
+    for (id, old) in expected do
+      let some (_, state) ← head.at? site id | throw (IO.userError "missing version")
+      check (snapshot state == old) "old versions are restored exactly, including their order"
+    for bad in ["", "../current", "x", String.ofList (List.replicate 64 'a'), String.ofList (List.replicate 64 'A')] do
+      check ((← head.at? site bad).isNone) "unknown or unsafe commit IDs"
+    -- An unused commit left by a crash is not part of history.
+    let file := fun (id : String) => History.historyDir site / s!"{id}.pudding"
+    let before ← IO.FS.readFile (History.currentPath site)
+    let orphan ← publish #[{ scope := "main", add := #[.str "orphan"] }]
+    IO.FS.writeFile (History.currentPath site) before
+    let head ← History.Head.load site
+    check (head.id == expected.back!.1 && (← head.at? site orphan).isNone) "ignore unused commit files"
+    IO.FS.writeFile ((History.currentPath site).addExtension "writing") "interrupted"
+    -- The current state and ordinary commits must not depend on older commit files.
+    let saved ← expected.mapM fun (id, _) => do return (file id, ← IO.FS.readFile (file id))
+    for (path, _) in saved do IO.FS.writeFile path "damaged"
+    check ((← History.Head.load site).id == head.id) "read the current state without history"
+    let next ← publish #[{ scope := "main", add := #[.str "after"] }]
+    let head ← History.Head.load site
+    check (head.id == next && (← head.state? site next).isSome) "commit without history"
+    let fails := fun (act : IO Unit) => do
+      try
+        act
+        pure false
+      catch _ => pure true
+    check (← fails (discard (head.at? site first))) "report damaged history"
+    for (path, text) in saved do IO.FS.writeFile path text
+    let some (_, oldest) ← head.at? site first | throw (IO.userError "missing first version")
+    check oldest.isEmpty "read history again once it is repaired"
+    let (middle, text) := saved[saved.size / 2]!
+    IO.FS.writeFile middle (text.replace "\"step\"" "\"fake\"")
+    check (← fails (discard (head.at? site first))) "detect an edited commit"
+    IO.FS.writeFile middle text
+    let some (r, state) ← head.at? site next | throw (IO.userError "missing head")
+    for (added, reason) in [(0, "detect a wrong reverse diff"), (1000, "reject an oversized reverse diff")] do
+      let undo : Array History.Undo := r.undo.map fun u => ⟨u.scope, added, u.restore⟩
+      let wrong : History.Revision := { r with undo }
+      check (!(wrong.revert state).isOk) reason
+    IO.FS.removeFile (History.currentPath site)
+    check (← fails (discard (History.Head.load site))) "never start over when the current state is missing"
+  IO.FS.withTempDir fun site => do
+    IO.FS.createDir (site / ".pudding")
+    IO.FS.writeFile (site / ".pudding" / "history.pudding") "PUDDING-DB 3\nEND 0 0\n"
+    let message ← try
+      discard <| History.Head.load site
+      pure "accepted"
+    catch e => pure (toString e)
+    check (message.contains "older history format") "never ignore an older history file"
   IO.FS.createDir (dir / "guides")
   IO.FS.writeFile (dir / "guides" / "start.md") "Hello\n"
   let pages ← IO.ofExcept ((← Pudding.importDocs dir).query Pudding.Page publicScope)

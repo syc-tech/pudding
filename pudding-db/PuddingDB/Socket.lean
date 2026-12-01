@@ -10,25 +10,29 @@ open Std Async Lean History
 /-- Frames are a four-byte unsigned big-endian length followed by one UTF-8 JSON object. -/
 def maxFrame := 16 * 1024 * 1024
 
-private def receiveExactly (c : TCP.Socket.Client) (size : Nat) : Async ByteArray := do
+private def receiveExactly (c : TCP.Socket.Client) (size : Nat) (timed : Bool) : Async ByteArray := do
   let mut bytes := ByteArray.empty
   let deadline := (← IO.monoMsNow) + 15000
   while bytes.size < size do
-    let remaining := deadline - (← IO.monoMsNow)
-    if remaining == 0 then throw (IO.userError "Frame timeout")
-    let chunk ← Selectable.one #[
-      .case (c.recvSelector (min 65536 (size - bytes.size)).toUInt64) pure,
-      .case (← Selector.sleep (.ofNat remaining)) (fun _ => pure none)]
+    let wanted := (min 65536 (size - bytes.size)).toUInt64
+    let chunk ← if timed then do
+        let remaining := deadline - (← IO.monoMsNow)
+        if remaining == 0 then throw (IO.userError "Frame timeout")
+        Selectable.one #[
+          .case (c.recvSelector wanted) pure,
+          .case (← Selector.sleep (.ofNat remaining)) (fun _ => pure none)]
+      else c.recv? wanted
     let some chunk := chunk | throw (IO.userError "Incomplete frame")
     if chunk.isEmpty then throw (IO.userError "Incomplete frame")
     bytes := bytes ++ chunk
   return bytes
 
-def readFrame (c : TCP.Socket.Client) : Async Json := do
-  let header ← receiveExactly c 4
+/-- The server limits how long a request can take to arrive. Clients wait as long as a query needs. -/
+def readFrame (c : TCP.Socket.Client) (timed := true) : Async Json := do
+  let header ← receiveExactly c 4 timed
   let n := header.foldl (init := 0) fun acc b => acc * 256 + b.toNat
   unless n > 0 && n ≤ maxFrame do throw (IO.userError "Invalid frame length")
-  let some s := String.fromUTF8? (← receiveExactly c n) | throw (IO.userError "Expected UTF-8")
+  let some s := String.fromUTF8? (← receiveExactly c n timed) | throw (IO.userError "Expected UTF-8")
   let .ok json := Wire.parseJson s | throw (IO.userError "Expected JSON")
   return json
 
@@ -43,7 +47,7 @@ def call (port : UInt16) (request : Json) : IO Json := Async.block do
   let c ← TCP.Socket.Client.mk
   c.connect (.v4 ⟨.ofParts 127 0 0 1, port⟩)
   writeFrame c request
-  readFrame c
+  readFrame c (timed := false)
 
 def serve (port : UInt16) (handler : Json → IO Json) : IO Unit := Async.block do
   let listener ← TCP.Socket.Server.mk

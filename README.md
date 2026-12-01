@@ -56,16 +56,26 @@ pages in `public` and gives each plugin its own scope.
 
 `Matches` in [Correctness.lean](pudding-db/PuddingDB/Correctness.lean) defines
 what it means for a value to have the structure described by a schema. Lean
-proves two facts:
+proves these facts:
 
 - `accepts_iff_matches`: the function used by every structural query accepts
   a value exactly when `Matches` holds.
 - `empty_matches_every_sequence`: the empty sequence matches every sequence
   type.
+- `Fixpoint.solve`: `Derivable` in [Fixpoint.lean](pudding-db/PuddingDB/Fixpoint.lean)
+  defines the meaning of a Datalog program. The solver's return type includes
+  a proof that a fact is in the result exactly when it is `Derivable`. The
+  search does not need to be trusted: every fact is checked before it is
+  added, and a final check confirms that none are missing.
+- `Reverse.undo_edit`: undoing an edit to a list of roots restores the
+  original list, including its order.
 
 The proofs use only Lean's standard axioms. They do not cover how a schema is
 computed from a Lean type, the derived or handwritten codecs, hash-consing,
-reachability, files, history, SQL or Datalog. Tests cover parts of these, and
+reachability, files or SQL. For Datalog, they do not cover parsing, choosing
+source rows, or numbering values and relations for the solver. They also do
+not prove that the search finishes. For history, they cover edits to lists of
+roots, but not the store, hashing, files or locking. Tests cover parts of these, and
 runtime checks cover some of them. `lake test` builds the proofs.
 
 ## The file
@@ -99,9 +109,31 @@ the final counts. Saving drops nodes that no root can reach.
 eight combinations of bound positions. They are never saved. Type, SQL and
 Datalog queries do not use them yet.
 
-The CMS stores commits in a hash-consed archive. Writers supply a base commit.
-The history layer locks publication, checks for conflicts, and atomically
-renames the updated archive into place. The working set fits in memory.
+## History
+
+`current.pudding` holds the current state and its commit ID. Loading it never
+opens a commit file, so its cost does not depend on the length of the history.
+Each commit has its own file in `history/`, which never changes. The file
+links to its parent and holds a reverse diff: the removed roots with their old
+positions, and the number of added roots. The added roots are always last in
+the newer state, so they do not need to be stored again.
+
+An old version is only rebuilt when it is needed, by stepping back one commit
+at a time from the current state. This takes longer the further back the
+version is. A commit needs older history only if its base is not the current
+commit. Commit IDs cover the reverse diff and a hash of the forward change.
+Stepping back checks both. Loading the current state does not check it
+against its commit.
+
+Values are deduplicated within each file, but not across files. Replacing many
+rows therefore stores all of the old rows again in that commit.
+
+Writers supply a base commit. The history layer takes a lock, checks for
+conflicts, saves the new commit file, and then atomically replaces
+`current.pudding`. A process crash between those steps leaves an unused commit
+file. There is no `fsync`, so this does not cover power loss. If
+`current.pudding` is missing and there is more than one commit file, loading
+fails instead of starting over. The current state must fit in memory.
 See the [database service guide](pudding-db/README.md) for socket access,
 merge semantics, SQL-style queries, Datalog, and execution plans.
 
@@ -109,7 +141,7 @@ Constructor and argument names are part of the data. Renaming one, or changing
 a field's structure, means older values no longer match the new type. They stay
 in the database, and the query skips them without an error. There is no
 migration system in this prototype. Files in the older
-`PUDDING-DB 1` and `PUDDING-DB 2` formats are rejected and left unchanged.
+`PUDDING-DB 1` and `PUDDING-DB 2` formats are rejected and left unchanged. So is the older `history.pudding` file.
 If one contains only imported pages, move it
 aside and run `lake exe pudding import`. Plugin data and pages written directly
 to the database are not converted.
@@ -138,7 +170,8 @@ Stop the foreground server with Ctrl-C.
 | `site.yml` | Optional YAML mapping. Templates interpolate scalar values such as `{{ site.title }}` during import. |
 | `static/assets/` | Source media. Files under `static/` are copied into the published site, so `static/assets/photo.jpg` is available as `assets/photo.jpg`. |
 | `.pudding/site.pudding` | Optional `PUDDING-DB 3` snapshot used to seed the initial revision. |
-| `.pudding/history.pudding` | Version history of site pages and namespaced plugin objects. |
+| `.pudding/current.pudding` | Current site pages and plugin objects, with the current commit ID. |
+| `.pudding/history/` | One file per commit, each with a reverse diff. Back this up together with `current.pudding`. |
 | `dist/` | Gitignored generated HTML and static assets. Each successful build replaces this directory, dropping obsolete outputs. |
 
 ## Typed HTML and Markdown interchange

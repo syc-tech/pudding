@@ -1,7 +1,9 @@
 """Run from the repository root with lake env python3 tests/db_socket.py."""
 import concurrent.futures
+import itertools
 import json
 import os
+import random
 from pathlib import Path
 import secrets
 import socket
@@ -10,6 +12,80 @@ import subprocess
 import tempfile
 
 BIN = Path(__file__).resolve().parents[1] / ".lake/build/bin"
+
+
+def brute_force(facts, rules):
+    """An independent reference: try every assignment of every constant until nothing changes."""
+    facts = set(facts)
+    domain = {v for _, args in facts for v in args}
+    domain |= {t for head, body in rules for _, terms in [head, *body] for t in terms if not isinstance(t, str)}
+    while True:
+        new = set()
+        for head, body in rules:
+            names = sorted({t for _, terms in body for t in terms if isinstance(t, str)})
+            for values in itertools.product(sorted(domain), repeat=len(names)):
+                env = dict(zip(names, values))
+                inst = lambda atom: (atom[0], tuple(env.get(t, t) for t in atom[1]))
+                if all(inst(a) in facts for a in body):
+                    new.add(inst(head))
+        if new <= facts:
+            return facts
+        facts |= new
+
+
+def datalog_checks(request, change, token, visitor, program, aliases):
+    def run(program, auth=token, **options):
+        return request(op="query", token=auth, language="datalog", spec=program, aliases=aliases, **options)
+
+    def edges(pairs, scope):
+        head = request(op="read", token=token)["commit"]["id"]
+        old = {c["scope"]: c["add"] for c in request(op="read", token=token)["commit"]["changes"]}
+        everything = [e for values in old.values() for e in values if isinstance(e, dict) and "Edge.mk" in e]
+        # Remove earlier edges first, so each check starts from exactly these pairs.
+        for name, values in old.items():
+            gone = [e for e in values if e in everything]
+            if gone:
+                head = change(head, {name: ([], gone)})["id"]
+        added = change(head, {scope: ([{"Edge.mk": dict(src=a, dst=b)} for a, b in pairs], [])})
+        assert "id" in added, added
+
+    edges([(i, i + 1) for i in range(200)], "data")
+    result = run(program)
+    expected = {(i, j) for i in range(200) for j in range(i + 1, 201)}
+    assert len(result["rows"]) == len(expected) and {tuple(r) for r in result["rows"]} == expected
+
+    rng = random.Random(7)
+    arity = dict(edge=2, p=2, q=1, r=3)
+    for trial in range(60):
+        pairs = {(rng.randrange(4), rng.randrange(4)) for _ in range(rng.randrange(1, 7))}
+        edges(sorted(pairs), "public")
+        rules = []
+        # Every derived relation appears as a head, so that any body may use it.
+        for name in ["p", "q", "r"] + rng.choices(["p", "q", "r"], k=rng.randrange(4)):
+            body = []
+            for relation in rng.choices(["edge", "edge", "p", "q", "r"], k=rng.randrange(4)):
+                body.append((relation, tuple(rng.choice(["$x", "$y", "$z", rng.randrange(5)])
+                                             for _ in range(arity[relation]))))
+            bound = [t for _, terms in body for t in terms if isinstance(t, str)]
+            rules.append(((name, tuple(rng.choice(bound + [rng.randrange(5)]) for _ in range(arity[name]))), body))
+        model = brute_force({("edge", p) for p in pairs}, rules)
+        atom = lambda a: dict(relation=a[0], terms=list(a[1]))
+        for output in arity:
+            spec = dict(program, output=output,
+                        rules=[dict(head=atom(h), body=[atom(a) for a in body]) for h, body in rules])
+            expected = {args for relation, args in model if relation == output}
+            for auth in (token, visitor):
+                rows = run(spec, auth)["rows"]
+                assert len(rows) == len(expected) and {tuple(r) for r in rows} == expected, (trial, pairs, rules)
+
+    # Readers have a budget. Administrators do not. Going over it never returns partial results.
+    edges([(i, j) for i in range(15) for j in range(15)], "public")
+    names = ["$a", "$b", "$c", "$d", "$e", "$f"]
+    path = [dict(relation="edge", terms=list(p)) for p in zip(names, names[1:])]
+    costly = dict(program, output="found", rules=[dict(head=dict(relation="found", terms=["$a"]), body=path)])
+    refused = run(costly, visitor)
+    assert refused["error"] == "invalid_query" and "limit" in refused["detail"] and "rows" not in refused
+    edges([], "data")
 
 
 def check_site(site):
@@ -118,7 +194,9 @@ def check_site(site):
         result = request(op="query", token=token, language="datalog", mode="analyze",
                          spec=program, aliases=aliases)
         assert sorted(result["rows"]) == [[a, b] for a in range(1, 4) for b in range(1, 4)], result
-        assert result["rounds"] >= 2 and result["tupleComparisons"] > 0
+        assert result["steps"] > 0
+        datalog_checks(request, change, token, visitor, program, aliases)
+        head = request(op="read", token=token)["commit"]["id"]
         server.terminate()
         server.wait(timeout=10)
         server = start()

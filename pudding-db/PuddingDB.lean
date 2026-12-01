@@ -182,6 +182,21 @@ def Store.contains (s : Store) (scope : String) (value : Value) : Bool :=
   | some roots, some ref => roots.position.contains ref
   | _, _ => false
 
+/-- Replace a scope's roots, keeping the given order. Repeated values are an error. -/
+def Store.setRoots (s : Store) (scope : String) (values : Array Value) : Except String Store := do
+  let mut next := { s with rootSets := s.rootSets.erase scope }
+  for value in values do
+    if next.contains scope value then throw s!"repeated root in scope {scope}"
+    next ← next.insertValue scope value
+  return next
+
+/-- Rename scopes with a one-to-one function, dropping any scope that maps to `none`. -/
+def Store.mapScopes (s : Store) (rename : String → Option String) : Store :=
+  { s with rootSets := s.rootSets.foldl (init := {}) fun sets scope roots =>
+      match rename scope with
+      | some name => sets.insert name roots
+      | none => sets }
+
 /-- The values explicitly inserted into a scope, in insertion order. -/
 def Store.roots (s : Store) (scope : String) : Array Value :=
   ((s.rootSets.get? scope).getD {}).order.valuesArray.map s.resolve

@@ -3,7 +3,7 @@
 From the site directory, run `lake exe pudding-db`. The database listens on
 `127.0.0.1:55432`. Set `PUDDING_DB_LISTEN_PORT` to choose another port.
 The CMS still runs with `lake exe pudding`. By default it opens the same
-history file directly. To use the socket, set `PUDDING_DB_PORT` and
+files directly. To use the socket, set `PUDDING_DB_PORT` and
 `PUDDING_DB_TOKEN_FILE` in the CMS process. An unavailable configured service
 causes the operation to fail.
 
@@ -85,11 +85,19 @@ computes reachability:
 }
 ```
 
-Rules are positive and range-restricted. Evaluation deduplicates tuples and
-continues until no new facts appear. Results have no defined order. Explain
-shows the planned join order. Analyze also reports fixed-point rounds, tuple
-comparisons and elapsed time. Evaluation stops with an error if a join exceeds
-the work or intermediate-size limits.
+Rules are positive and range-restricted: every variable in a rule's head must
+also appear in its body. The result is exactly the set of facts that follow
+from the sources and rules, with no duplicates and in no defined order. Lean
+proves this for the solver. The [main README](../README.md#what-is-proved)
+lists what the proof leaves out. Explain shows the order of each rule's body.
+Analyze also reports the number of steps and the elapsed time.
+
+Administrators and code that calls `Datalog.run` directly have no work limit,
+so a program with a very large result can use a lot of time and memory. Other
+accounts can use up to 5 million steps, because anyone can register. Going over
+that is an error and never returns part of a result. Replies must still fit in
+one 16 MiB frame. The server allows 15 seconds each for a request's header and
+body to arrive. The Lean client has no time limit when waiting for a reply.
 
 ## Wire protocol and commits
 
@@ -124,13 +132,18 @@ application keys, so it can't detect two additions with the same ID. Set
 `strict: true` to require the base to equal HEAD. The CMS uses strict commits because plugins can read many
 objects before writing. A no-op returns the current head.
 
-Each commit stores only the root values it added and removed, along with its
-parent, submitted base, author and message.
-The commit ID is a SHA-256 digest. The single linear history lives in
-`.pudding/history.pudding`; an existing `.pudding/site.pudding` in the
-current format seeds a new history. Publication uses an OS lock and atomic
-rename. The implementation currently reloads and rewrites the archive and provides no power-loss fsync
-guarantee, persistent indexes, or named branches. Reading replays every commit.
+The current state is in `.pudding/current.pudding`, and each commit has its
+own file in `.pudding/history/`. A commit file holds the parent, submitted
+base, author, message, a hash of the forward change, and a reverse diff. The
+commit ID is the SHA-256 digest of all of these. `public` requests and queries
+on the current version open no commit files. `read` also opens the current
+commit's file, to return its details. Older versions are rebuilt by stepping
+back from the current one. See [History](../README.md#history) for details.
+
+An existing `.pudding/site.pudding` in the current format seeds a new history.
+Publication uses an OS lock and atomic rename. Each request loads the current
+state, and each commit rewrites it. There is no power-loss fsync guarantee, and
+there are no persistent indexes or named branches.
 
 From the repository root, exercise concurrent clients, restart persistence,
 authorization, SQL and recursive Datalog with:

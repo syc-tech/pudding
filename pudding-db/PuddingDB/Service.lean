@@ -6,7 +6,11 @@ open Lean History
 private def err (code : String) (detail : Lean.Json := .null) :=
   Lean.Json.mkObj [("error", toJson code), ("detail", detail)]
 
-private def query (args : Lean.Json) (source : Query.Source) : IO (Except String Lean.Json) := do
+/-- Anyone can register, so accounts other than administrators get a budget for recursive queries. -/
+private def datalogLimit (role : Pudding.Auth.Role) : Option Nat :=
+  if role == .admin then none else some 5000000
+
+private def query (role : Pudding.Auth.Role) (args : Lean.Json) (source : Query.Source) : IO (Except String Lean.Json) := do
   let input : Except String (String × Lean.Json × Query.Mode × Query.Aliases) := do
     let mode ← match args.getObjVal? "mode" with
       | .ok value => fromJson? value
@@ -30,7 +34,7 @@ private def query (args : Lean.Json) (source : Query.Source) : IO (Except String
       | .error e => return .error e
     | "datalog" =>
       match fromJson? spec with
-      | .ok p => Datalog.run p aliases source mode
+      | .ok p => Datalog.run p aliases source mode (datalogLimit role)
       | .error e => return .error e
     | _ => return .error "Unknown query language"
 
@@ -60,23 +64,23 @@ def handle (root : System.FilePath) (args : Lean.Json) : IO Lean.Json := do
         return err "conflict" (Lean.Json.mkObj [("head", toJson h), ("scopes", toJson keys)])
   unless ["read","public","query"].contains op do return err "unknown_operation"
   if op == "read" && actor.user.role != .admin then return err "forbidden"
-  let j ← Journal.load root
+  let head ← Head.load root
   let commit? : Except String (Option String) := match args.getObjVal? "commit" with
     | .error _ => .ok none
     | .ok v => fromJson? v
   let .ok requested := commit? | return err "invalid_commit"
-  let id := requested.getD j.head
-  let some r := j.revision? id | return err "unknown_commit"
-  let some all ← IO.ofExcept (j.at? id) | return err "unknown_commit"
+  let id := requested.getD head.id
+  if op == "read" then
+    let some (r, all) ← head.at? root id | return err "unknown_commit"
+    let view : Socket.Checkout := ⟨id, r.parent, r.base, r.author, r.message, diff .empty all⟩
+    return Lean.Json.mkObj [("commit", toJson view)]
+  let some all ← head.state? root id | return err "unknown_commit"
   -- Access depends on scopes, so the service needs no application types.
   let visible := fun scope => actor.user.role == .admin || scope == publicScope
   if op == "query" then
-    match ← query args (all.select · visible) with
+    match ← query actor.user.role args (all.select · visible) with
     | .ok result => return result.setObjVal! "commit" (toJson id)
     | .error e => return err "invalid_query" (toJson e)
-  if op == "public" then
-    return Lean.Json.mkObj [("id", toJson id), ("values", toJson (all.roots publicScope))]
-  let view : Socket.Checkout := ⟨id, r.parent, r.base, r.author, r.message, diff .empty all⟩
-  return Lean.Json.mkObj [("commit", toJson view)]
+  return Lean.Json.mkObj [("id", toJson id), ("values", toJson (all.roots publicScope))]
 
 end PuddingDB.Service
