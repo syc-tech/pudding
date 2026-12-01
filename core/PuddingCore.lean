@@ -62,8 +62,9 @@ def checkout (root : System.FilePath) : IO Workspace := do
     let view ← c.checkout
     let data ← IO.ofExcept (PuddingDB.History.applyChanges .empty view.changes)
     return ⟨view.id, data, view.parent.isSome || !data.isEmpty, some c⟩
-  let head ← PuddingDB.History.Head.load root
-  return ⟨head.id, head.state, (← (databasePath root).pathExists) || !head.state.isEmpty, none⟩
+  let head ← PuddingDB.History.Version.current root
+  let state ← head.state
+  return ⟨head.id, state, head.commit.isSome, none⟩
 
 def Workspace.publish (w : Workspace) (root : System.FilePath) (next : PuddingDB.Store)
     (author message : String) : IO (Except String String) := do

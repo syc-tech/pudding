@@ -1,0 +1,56 @@
+import Lake
+open System Lake DSL
+
+package pudding where
+  version := v!"0.1.0"
+  testDriver := "dbTests"
+
+require MD4Lean from git
+  "https://github.com/acmepjz/md4lean.git" @ "1651a1ae9f51979811c934203503a2c383c79d3e"
+
+require L4YAML from git
+  "https://github.com/nasa-jpl/L4YAML.git" @ "d5cf364dd623863b4c4ccae06bb6753e2c12df72"
+
+require jose from git
+  "https://github.com/paulbutcher/lean-jose" @ "f7ae945bca936381a0385b52278f98774a8715f0"
+
+require «lean-libcrypto» from git
+  "https://github.com/paulbutcher/lean-libcrypto" @ "150cad7ae2e0f9ea0241b4320b0fb6ad5e76716b"
+
+/-- The database's only C code: a file handle that can read and write at any position. -/
+target file.o pkg : FilePath := do
+  let source ← inputTextFile <| pkg.dir / "pudding-db" / "native" / "file.c"
+  let flags := #["-I", (← getLeanIncludeDir).toString]
+  buildO (pkg.buildDir / "native" / "file.o") source flags
+    (traceArgs := #["-fPIC", "-O2", "-Wall", "-Wextra", "-Werror"]) (extraDepTrace := getLeanTrace)
+
+extern_lib puddingfile pkg := do
+  buildStaticLib (pkg.staticLibDir / nameToStaticLib "puddingfile") #[← file.o.fetch]
+
+@[default_target]
+lean_lib PuddingDB where
+  srcDir := "pudding-db"
+
+@[default_target]
+lean_lib PuddingCore where
+  srcDir := "core"
+
+lean_exe dbTests where
+  root := `DBTests
+  srcDir := "tests"
+
+lean_exe fileTests where
+  root := `FileTests
+  srcDir := "tests"
+
+lean_exe storeTests where
+  root := `StoreTests
+  srcDir := "tests"
+
+lean_exe pudding where
+  root := `PuddingMain
+  srcDir := "core"
+
+lean_exe «pudding-db» where
+  root := `DatabaseMain
+  srcDir := "pudding-db"

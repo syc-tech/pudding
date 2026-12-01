@@ -1,0 +1,12 @@
+PUDDING-DB 3
+T [0,null,"Option.none"]
+T [1,null,[]]
+T [2,null,"PuddingDB.History.Revision.mk"]
+T [2,"author",""]
+T [2,"base",[0]]
+T [2,"changes","af9390a3d0957e2a3fc191cc19506fd2cb5695cd6e5412761d23db7dbecd34ed"]
+T [2,"message","Initial snapshot"]
+T [2,"parent",[0]]
+T [2,"undo",[1]]
+R ["commit",[2]]
+END 9 1

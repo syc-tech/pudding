@@ -26,7 +26,9 @@ def Pudding.runCLI (args : List String) (registry : Plugins.Registry names) : IO
   | ["import"] =>
     Pudding.importSite root
     IO.println "Committed Markdown import"
+  | ["migrate"] =>
+    IO.println s!"Converted and checked {← PuddingDB.History.migrate root} commit(s). The old files are unchanged."
   | ["export", destination] =>
     let count ← Pudding.exportSite root destination
     IO.println s!"Exported {count} Markdown page(s) to {destination}"
-  | _ => throw (IO.userError "usage: pudding [user ... | api | ui [RESPONSE.json] | render | import | export NEW_DIRECTORY]")
+  | _ => throw (IO.userError "usage: pudding [user ... | api | ui [RESPONSE.json] | render | import | migrate | export NEW_DIRECTORY]")

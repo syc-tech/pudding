@@ -1,0 +1,277 @@
+import PuddingDB.Repo
+open PuddingDB PuddingDB.Log PuddingDB.Repo PuddingDB.Merkle
+
+private def check (ok : Bool) (message : String) : IO Unit :=
+  unless ok do throw (IO.userError message)
+
+private def failure (act : IO α) : IO String := do
+  try
+    discard act
+    pure ""
+  catch e => pure (toString e)
+
+private def sameSet (a b : Array Value) : Bool :=
+  a.size == b.size && (Std.HashSet.ofArray a).size == a.size && b.all (Std.HashSet.ofArray a).contains
+
+private def object (id : Nat) (title : String) : Value :=
+  .make "Row" #[("id", .int id), ("title", .str title), ("tags", .seq #[.str "a", .int (-5), .seq #[]]),
+    ("body", .str "a long value that is stored on its own and shared by every object"),
+    ("flag", .ctor "Bool.true" #[])]
+
+private def commitOf (log : Log) (h : Hash) : IO Commit := do
+  let mut next ← head? log
+  repeat
+    let some c := next | throw (IO.userError "missing commit")
+    if c.hash == h then return c
+    next ← c.previous.mapM (getCommit log)
+  throw (IO.userError "missing commit")
+
+private def size (path : System.FilePath) : IO Nat := return (← path.metadata).byteSize.toNat
+
+private def basics (dir : System.FilePath) : IO Unit := do
+  let path := dir / "basics.pudding"
+  let log ← Log.open path (writable := true)
+  check (← head? log).isNone "a new database has no commits"
+  let values := #[.str "", .str "x", .str "0", .int 0, .int (-7), .int (10 ^ 60), .seq #[], .ctor "[]" #[],
+    .ctor "" #[("", .str "")], .ctor "@" #[("0", .int 1)], .seq #[.int 1], .seq #[.int 1, .int 1],
+    .seq ((Array.range 30).map fun (n : Nat) => Value.int (Int.ofNat n)), .str (String.ofList (List.replicate 200000 'é')),
+    object 1 "one", .ctor "Wrap" #[("inner", object 1 "one")]]
+  let c ← commit log "me" "first" #[{ scope := "main", add := values }]
+  check (c.author == "me" && c.message == "first" && c.previous.isNone) "commit details"
+  check (sameSet (← members log c "main") values) "every value is read back exactly"
+  check (← members log c "other").isEmpty "a missing scope is empty"
+  let reader ← Log.open path
+  let some again ← head? reader | throw (IO.userError "missing commit")
+  check (again.hash == c.hash && sameSet (← members reader again "main") values) "reopen for reading"
+  check ((← failure (commit reader "x" "x" #[{ scope := "main", add := #[.str "new"] }])) != "") "readers cannot write"
+  -- A failed commit changes nothing, and the next one still works.
+  let before ← IO.FS.readBinFile path
+  for (change, reason) in [({ scope := "main", add := #[.int 0] : Change }, "already in scope"),
+      ({ scope := "main", remove := #[.int 99] }, "not in scope"),
+      ({ scope := "main", add := #[.int 5, .int 5] }, "repeated"),
+      ({ scope := "main", add := #[.ctor "P" #[("b", .int 1), ("a", .int 1)]] }, "canonical")] do
+    check (((← failure (commit log "x" "x" #[{ scope := "extra", add := #[.str "x"] }, change])).splitOn reason).length > 1)
+      s!"expected an error: {reason}"
+  check ((← failure (commit log "x" "x" #[{ scope := "a" }, { scope := "a" }])) != "") "repeated scope"
+  check ((← IO.FS.readBinFile path) == before) "a failed commit does not change the file"
+  let c2 ← commit log "me" "second" #[{ scope := "main", remove := values }]
+  check (← members log c2 "main").isEmpty "remove everything"
+  check (sameSet (← members log c "main") values) "the first version can still be read"
+  discard log.verify
+
+/-- Compare random edits with a simple model. Read every version directly. -/
+private def randomEdits (dir : System.FilePath) : IO Unit := do
+  let path := dir / "random.pudding"
+  let rng ← IO.mkRef 42
+  let roll := fun (n : Nat) => do
+    rng.modify fun s => (s * 6364136223846793005 + 1442695040888963407) % 2 ^ 64
+    return ((← rng.get) / 2 ^ 33) % n
+  let mut log ← Log.open path (writable := true)
+  let mut model : Array Value := #[]
+  let mut pointers : Std.TreeMap String Target := {}
+  let mut versions := #[]
+  for step in [0:80] do
+    let mut add := #[]
+    let mut remove := #[]
+    -- Grow, then shrink, so that leaves become branches and branches become leaves again.
+    let growing := (step / 20) % 2 == 0
+    for value in model do if (← roll 10) < (if growing then 1 else 4) then remove := remove.push value
+    for _ in [0:← roll (if growing then 30 else 3)] do
+      let value := object (← roll 200) s!"title {← roll 3}"
+      unless model.contains value || add.contains value do add := add.push value
+    if step == 45 then
+      add := #[]
+      remove := model
+    let mut moves := #[]
+    let mut named : Std.HashSet String := {}
+    for _ in [0:← roll 6] do
+      let name := s!"pointer/{← roll 60}"
+      unless named.contains name do
+        named := named.insert name
+        if pointers.contains name && (← roll 3) == 0 then
+          pointers := pointers.erase name
+          moves := moves.push ⟨"main", name, none⟩
+        else
+          let layout ← if (← roll 2) == 0 then pure none else pure (some (Value.str s!"  # comment {← roll 9}\n"))
+          let target : Target := ⟨object (← roll 200) "target", layout⟩
+          pointers := pointers.insert name target
+          moves := moves.push ⟨"main", name, some target⟩
+    model := model.filter (!remove.contains ·) ++ add
+    let c ← commit log "test" s!"step {step}" #[{ scope := "main", add, remove }] moves
+    versions := versions.push (c.hash, c.state.hash, model, pointers)
+    if step % 9 == 0 then log ← Log.open path (writable := true)
+  discard log.verify
+  let reader ← Log.open path
+  for (h, _, members', pointers') in versions do
+    let c ← commitOf reader h
+    check (sameSet (← members reader c "main") members') "read an old version"
+    for i in [0:60] do
+      let name := s!"pointer/{i}"
+      check ((← pointer? reader c "main" name) == pointers'.get? name) "read an old pointer"
+  -- Build some states again from nothing, adding their contents in a different order.
+  for k in [3, 19, 39, 45, 46, 60, 79] do
+    let (_, state, members', pointers') := versions[k]!
+    let other ← Log.open (dir / s!"again{k}.pudding") (writable := true)
+    let moves := (pointers'.toList.map fun (name, t) => Move.mk "main" name (some t)).toArray.reverse
+    let mut c ← commit other "other" "start" #[] (moves.extract 0 1)
+    for i in [1:moves.size] do c ← commit other "other" "more" #[] (moves.extract i (i + 1))
+    let reversed := members'.reverse
+    let half := reversed.size / 2
+    c ← commit other "other" "half" #[{ scope := "main", add := reversed.extract 0 half }]
+    c ← commit other "other" "rest" #[{ scope := "main", add := reversed.extract half reversed.size }]
+    check (c.state.hash == state) s!"equal states have one hash, however they were made ({k})"
+    discard other.verify
+
+/-- Returning to an earlier object or state gives the same hash, and stores nothing twice. -/
+private def sharing (dir : System.FilePath) : IO Unit := do
+  let path := dir / "sharing.pudding"
+  let log ← Log.open path (writable := true)
+  let a := object 1 "A"
+  let b := object 1 "B"
+  let first ← commit log "t" "a" #[{ scope := "main", add := #[a] }] #[⟨"main", "it", some ⟨a, none⟩⟩]
+  let second ← commit log "t" "b" #[{ scope := "main", add := #[b], remove := #[a] }] #[⟨"main", "it", some ⟨b, none⟩⟩]
+  let before ← size path
+  let third ← commit log "t" "a" #[{ scope := "main", add := #[a], remove := #[b] }] #[⟨"main", "it", some ⟨a, none⟩⟩]
+  check (first.state.hash == third.state.hash && first.state.hash != second.state.hash) "A, B, A gives the first state again"
+  check (first.hash != third.hash) "commits still record different histories"
+  check ((← size path) - before < 120) "going back stores only a new commit"
+  -- One object with two layouts, as two differently formatted files would have.
+  let layout := fun (s : String) => some (Value.ctor "Layout" #[("comment", .str s), ("order", .seq #[.int 2, .int 1])])
+  let c ← commit log "t" "layouts" #[] #[⟨"main", "file1", some ⟨a, layout "-- one"⟩⟩, ⟨"main", "file2", some ⟨a, layout "/* two */"⟩⟩]
+  check ((← pointer? log c "main" "file1") == some ⟨a, layout "-- one"⟩ &&
+    (← pointer? log c "main" "file2") == some ⟨a, layout "/* two */"⟩) "each pointer keeps its own layout"
+  let hash := fun (name : String) => targetHash? log c "main" name
+  check ((← hash "file1").isSome && (← hash "file1") == (← hash "file2") && (← hash "file1") == (← hash "it"))
+    "a layout does not affect its object's identity"
+  check ((← contains log c "main" (← hash "it").get!)) "pointers and members share objects"
+  check ((← pointer? log first "main" "file1").isNone) "older versions keep their own pointers"
+  check ((← failure (commit log "t" "x" #[] #[⟨"main", "missing", none⟩])) != "") "delete a missing pointer"
+  check ((← failure (commit log "t" "x" #[] #[⟨"main", "it", none⟩, ⟨"main", "it", none⟩])) != "") "repeated pointer"
+  -- Long chains of changes must stay exact, and some nodes must use the fallback encoding.
+  let mut last := a
+  let mut versions := #[]
+  for i in [0:60] do
+    let next := object 1 s!"change {i}"
+    let c ← commit log "t" "edit" #[{ scope := "main", add := #[next], remove := #[last] }]
+    versions := versions.push (c.hash, next)
+    last := next
+  let reader ← Log.open path
+  for (h, value) in versions do
+    check ((← members reader (← commitOf reader h) "main") == #[value]) "read through fallbacks"
+  let counts ← IO.mkRef (0, 0)
+  reader.forRecords fun _ record => do
+    if let .fallback _ depth .. := record then counts.modify fun (n, d) => (n + 1, max d depth)
+  check ((← counts.get).1 ≥ 60 && (← counts.get).2 == maxDepth) s!"fallbacks are used, up to the limit: {← counts.get}"
+  discard reader.verify
+
+private def copy (source target : System.FilePath) : IO Unit := do
+  IO.FS.writeBinFile target (← IO.FS.readBinFile source)
+
+private def crashes (dir : System.FilePath) : IO Unit := do
+  let path := dir / "crash.pudding"
+  let index := path.addExtension "index"
+  let one := (Array.range 60).map (object · "one")
+  let two := (Array.range 60).map (object · "two")
+  let log ← Log.open path (writable := true)
+  let c1 ← commit log "t" "one" #[{ scope := "main", add := one }]
+  let file1 ← IO.FS.readBinFile path
+  let index1 ← IO.FS.readBinFile index
+  let c2 ← commit log "t" "two" #[{ scope := "main", add := two, remove := one }]
+  let file2 ← IO.FS.readBinFile path
+  let index2 ← IO.FS.readBinFile index
+  let page := 4096
+  let sameAs := fun (file : ByteArray) (idx : Option ByteArray) (expected : Commit) (values : Array Value) (what : String) => do
+    IO.FS.writeBinFile path file
+    match idx with
+    | some bytes => IO.FS.writeBinFile index bytes
+    | none => if ← index.pathExists then IO.FS.removeFile index
+    let reader ← Log.open path
+    let some c ← head? reader | throw (IO.userError "missing commit")
+    check (c.hash == expected.hash && sameSet (← members reader c "main") values) s!"{what}: read"
+    -- Commit again, then check the whole file, including that nothing is stored twice.
+    let writer ← Log.open path (writable := true)
+    let next := values.map fun v => Value.ctor "Again" #[("value", v)]
+    let c ← commit writer "t" "after" #[{ scope := "main", add := next, remove := values }]
+    check (sameSet (← members writer c "main") next) s!"{what}: commit"
+    let back ← commit writer "t" "back" #[{ scope := "main", add := values, remove := next }]
+    check (back.state.hash == expected.state.hash) s!"{what}: same state"
+    discard writer.verify
+    discard (← Log.open path).verify
+  sameAs file2 (some index2) c2 two "no crash"
+  -- Crash before the new version is recorded: its data is in the file but unused.
+  let secondTip := file2.extract page (2 * page)
+  let firstTips := file1.extract page (3 * page)
+  let unused := file2.extract 0 page ++ firstTips ++ file2.extract (3 * page) file2.size
+  sameAs unused (some index1) c1 one "data written, version not recorded"
+  for cut in [1, 100, 5000] do
+    let stop := min file2.size (file1.size + cut)
+    sameAs (file1.extract 0 page ++ firstTips ++ file2.extract (3 * page) stop) (some index1) c1 one "data partly written"
+  sameAs (file1 ++ ByteArray.mk (Array.replicate 9999 0xFF)) (some index1) c1 one "garbage after the end"
+  -- The second commit's record is in page 1, because the first uses page 2.
+  for position in [0, 8, 20, 40, 70, 95] do
+    let damaged := file2.set! (page + position) (file2.get! (page + position) ^^^ 0x55)
+    sameAs damaged (some index1) c1 one s!"new version record damaged at byte {position}"
+  check (secondTip != file1.extract page (2 * page)) "the second commit should use page 1"
+  -- Crash after the new version is recorded, but before the index is finished.
+  sameAs file2 (some index1) c2 two "old index"
+  sameAs file2 none c2 two "missing index"
+  sameAs file2 (some (index2.extract 0 500)) c2 two "index cut short"
+  sameAs file2 (some (ByteArray.mk (Array.replicate 300 7))) c2 two "damaged index"
+  sameAs file1 (some index2) c1 one "older file restored with a newer index"
+  -- Real damage must be reported, and never treated as an empty or older database.
+  let both := (file2.set! (page + 8) 99).set! (2 * page + 8) 99
+  IO.FS.writeBinFile path both
+  check ((← failure (Log.open path)) != "" && (← failure (Log.open path (writable := true))) != "") "both records damaged"
+  check ((← IO.FS.readBinFile path) == both) "opening a damaged file does not change it"
+  IO.FS.writeBinFile path (file2.extract 0 (file2.size - 10))
+  check ((← failure (Log.open path)) != "") "committed data is missing"
+  IO.FS.writeBinFile path "not a database".toUTF8
+  check ((← failure (Log.open path (writable := true))) != "") "a different kind of file"
+  let mut caught := 0
+  let mut tried := 0
+  let mut at' := dataStart
+  while at' < file2.size do
+    IO.FS.writeBinFile path (file2.set! at' (file2.get! at' ^^^ 1))
+    tried := tried + 1
+    if (← failure do discard (← Log.open path).verify) != "" then caught := caught + 1
+    at' := at' + 37
+  check (caught == tried) s!"verify must catch every changed byte: {caught} of {tried}"
+  copy (dir / "sharing.pudding") path
+
+/-- Readers need no lock, and each keeps the version it opened. -/
+private def readers (dir : System.FilePath) : IO Unit := do
+  let path := dir / "readers.pudding"
+  let log ← Log.open path (writable := true)
+  let mut current := (Array.range 40).map (object · "start")
+  let c ← commit log "t" "start" #[{ scope := "main", add := current }]
+  let early ← Log.open path
+  let start := current
+  let stop ← IO.mkRef false
+  let tasks ← (List.range 4).mapM fun _ => IO.asTask (prio := .dedicated) do
+    let mut n := 0
+    repeat
+      let reader ← Log.open path
+      let some c ← head? reader | throw (IO.userError "missing commit")
+      let values ← members reader c "main"
+      let titles := values.filterMap fun v => match v with
+        | .ctor _ args => (args.find? (·.1 == "title")).map Prod.snd
+        | _ => none
+      check (values.size == 40 && titles.all (· == titles[0]!)) "a reader saw parts of two versions"
+      n := n + 1
+      if ← stop.get then break
+    return n
+  for i in [0:30] do
+    let next := (Array.range 40).map (object · s!"version {i}")
+    discard <| commit log "t" "next" #[{ scope := "main", add := next, remove := current }]
+    current := next
+  stop.set true
+  for task in tasks do check ((← IO.ofExcept task.get) > 0) "readers ran"
+  check (sameSet (← members early c "main") start && (← head? early).any (·.hash == c.hash)) "an open reader keeps its version"
+
+def main : IO Unit := IO.FS.withTempDir fun dir => do
+  basics dir
+  randomEdits dir
+  sharing dir
+  crashes dir
+  readers dir
+  IO.println "All storage checks passed."

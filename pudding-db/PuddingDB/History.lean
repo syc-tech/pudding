@@ -1,56 +1,24 @@
 import PuddingDB
-import PuddingDB.Reverse
-import Leancrypto.Sha2
+import PuddingDB.Repo
+import PuddingDB.Legacy
 import Leancrypto.Codec.Hex
 
+/-! Checked transactions on top of the versioned store in `Repo`. -/
+
 namespace PuddingDB.History
-open Lean
+open Lean Repo Log
 
-/-- Roots added to and removed from one scope. Both lists hold values, with no types. -/
-structure Change where
-  scope : String
-  add : Array Value := #[]
-  remove : Array Value := #[]
-  deriving ToJson, FromJson, BEq, Inhabited, Encode, Decode
-
-/-- A removed root and its position in the older state. -/
-structure Restored where
-  position : Nat
-  value : Value
-  deriving ToJson, FromJson, BEq, Inhabited, Encode, Decode
-
-/-- A reverse diff for one scope. The last `added` roots of the newer state are the ones to drop, so
-their values do not need to be stored again. -/
-structure Undo where
-  scope : String
-  added : Nat
-  restore : Array Restored
-  deriving ToJson, FromJson, BEq, Inhabited, Encode, Decode
-
-/-- One commit, stored in its own file that never changes. `changes` is a hash of the forward change. -/
-structure Revision where
-  parent : Option String
-  base : Option String
-  author : String
-  message : String
-  changes : String
-  undo : Array Undo
-  deriving ToJson, FromJson, Inhabited, Encode, Decode
-
-private def sha256 (text : String) : String :=
-  Leancrypto.Codec.Hex.encodeString (Leancrypto.Sha256.hashUtf8 text)
-
-def Revision.id (r : Revision) := sha256 ("pudding-commit-v3\n" ++ (toJson r).compress)
-
-private def digest (changes : Array Change) := sha256 ("pudding-changes-v1\n" ++ (toJson changes).compress)
+abbrev Change := Repo.Change
 
 structure Transaction where
   base : String
   message : String
   changes : Array Change
   strict : Option Bool := none
+  moves : Option (Array Move) := none
   deriving ToJson, FromJson
 
+/-- Scopes are sets, so this ignores the order of their members. -/
 def diff (old next : Store) : Array Change := Id.run do
   let mut changes := #[]
   let scopes := next.scopes ++ old.scopes.filter (!next.scopes.contains ·)
@@ -60,109 +28,79 @@ def diff (old next : Store) : Array Change := Id.run do
     unless add.isEmpty && remove.isEmpty do changes := changes.push ⟨scope, add, remove⟩
   return changes
 
-/-- Apply a forward change. Also returns it in normal form, along with its reverse diff. -/
-def advance (state : Store) (changes : Array Change) : Except String (Store × Array Change × Array Undo) := do
-  let mut state := state
-  let mut forward := #[]
-  let mut undo := #[]
-  for c in changes do
-    let removing := Std.HashSet.ofArray c.remove
-    let (roots, removed) := Reverse.edit removing.contains c.add.toList (state.roots c.scope).toList
-    unless removed.length == c.remove.size do throw s!"a removed value is not a root in scope {c.scope}"
-    state ← state.setRoots c.scope roots.toArray
-    forward := forward.push ⟨c.scope, c.add, (removed.map Prod.snd).toArray⟩
-    undo := undo.push ⟨c.scope, c.add.size, (removed.map fun (p, v) => ⟨p, v⟩).toArray⟩
-  return (state, forward, undo)
-
 def applyChanges (data : Store) (changes : Array Change) : Except String Store := do
-  return (← advance data changes).1
+  let mut data := data
+  for c in changes do
+    for v in c.remove do data := data.eraseValue c.scope v
+    for v in c.add do data ← data.insertValue c.scope v
+  return data
 
-/-- Step back to a commit's parent, checking that its reverse diff matches its forward change. -/
-def Revision.revert (r : Revision) (state : Store) : Except String Store := do
-  let mut state := state
-  let mut forward := #[]
-  for u in r.undo do
-    let roots := state.roots u.scope
-    unless u.added ≤ roots.size do throw "a reverse diff drops too many roots"
-    let older := Reverse.undo u.added (u.restore.toList.map fun x => (x.position, x.value)) roots.toList
-    forward := forward.push ⟨u.scope, roots.extract (roots.size - u.added) roots.size, u.restore.map (·.value)⟩
-    state ← state.setRoots u.scope older.toArray
-  unless digest forward == r.changes do throw "a reverse diff does not match its commit"
+def currentPath (root : System.FilePath) := root / ".pudding" / "store.pudding"
+
+/-- The ID of the empty version that comes before every first commit. -/
+def emptyId := String.ofList (List.replicate 64 '0')
+
+def hexId (h : Merkle.Hash) : String := Leancrypto.Codec.Hex.encodeString (Merkle.putHash .empty h)
+
+/-- One version of the database. The empty version has no commit. -/
+structure Version where
+  log : Option Log
+  commit : Option Commit
+
+def Version.id (v : Version) : String := (v.commit.map fun c => hexId c.hash).getD emptyId
+
+/-- The members of every scope, or only those of the scopes the caller may see. -/
+def Version.state (v : Version) (visible : String → Bool := fun _ => true) : IO Store := do
+  let some log := v.log | return .empty
+  let some commit := v.commit | return .empty
+  let mut state := Store.empty
+  for scope in (← scopes log commit).filter visible do
+    for value in ← members log commit scope do state ← IO.ofExcept (state.insertValue scope value)
   return state
 
-/-! ### Files
+def Version.pointer? (v : Version) (scope name : String) : IO (Option Target) := do
+  match v.log, v.commit with
+  | some log, some commit => Repo.pointer? log commit scope name
+  | _, _ => return none
 
-`current.pudding` holds the current state and its commit ID. Each file in `history` holds one commit.
-Reading the current state never opens a commit file. -/
+private def idOf (log : Log) (link : Option Link) : IO String := do
+  match link with
+  | some link => return hexId (← log.hash link)
+  | none => return emptyId
 
-def currentPath (root : System.FilePath) := root / ".pudding" / "current.pudding"
-def historyDir (root : System.FilePath) := root / ".pudding" / "history"
+/-- The IDs of the previous commit and of the commit that the author started from. -/
+def Version.parents (v : Version) : IO (Option (String × String)) := do
+  match v.log, v.commit with
+  | some log, some c => return some (← idOf log c.previous, ← idOf log c.base)
+  | _, _ => return none
 
-/-- IDs become file names, and they can come from network requests. -/
-private def validId (id : String) : Bool :=
-  id.length == 64 && id.toList.all fun c => c.isDigit || ('a' ≤ c && c ≤ 'f')
+/-- Never treat an older database as an empty one. -/
+private def rejectOlder (root : System.FilePath) : IO Unit := do
+  for name in ["current.pudding", "history.pudding", "site.pudding"] do
+    let path := root / ".pudding" / name
+    if ← path.pathExists then
+      throw (IO.userError <| s!"{path} uses an older format. " ++
+        if name == "history.pudding" then "This version cannot read it. Move it aside, then run `pudding import`."
+        else "Run `pudding migrate` to convert it. If that is not possible, move it aside and run `pudding import`.")
 
-private def revisionPath (root : System.FilePath) (id : String) := historyDir root / s!"{id}.pudding"
+def Version.current (root : System.FilePath) : IO Version := do
+  let path := currentPath root
+  unless ← path.pathExists do
+    rejectOlder root
+    return ⟨none, none⟩
+  let log ← Log.open path
+  return ⟨some log, ← head? log⟩
 
-private def headScope := "head"
-private def dataPrefix := "data:"
-
-/-- The current state. `unsaved` holds the first commit until something is published. -/
-structure Head where
-  id : String
-  state : Store
-  unsaved : Option Revision := none
-
-def Head.start (snapshot := Store.empty) : Head :=
-  let first : Revision := ⟨none, none, "", "Initial snapshot", digest (diff .empty snapshot), #[]⟩
-  ⟨first.id, snapshot, some first⟩
-
-def Head.load (root : System.FilePath) : IO Head := do
-  let dir := root / ".pudding"
-  if ← (currentPath root).pathExists then
-    let file ← Store.load (currentPath root)
-    let #[.str id] := file.roots headScope | throw (IO.userError "invalid current commit")
-    unless validId id && file.scopes.all (fun s => s == headScope || s.startsWith dataPrefix) do
-      throw (IO.userError "invalid current state")
-    return ⟨id, file.mapScopes fun s => if s == headScope then none else some (s.drop dataPrefix.length).toString, none⟩
-  let older := dir / "history.pudding"
-  if ← older.pathExists then
-    throw (IO.userError s!"{older} uses an older history format, which this version cannot read. Move it aside, then run `pudding import` to rebuild pages from their sources.")
-  -- A crash during the first publish can leave one commit file. More than one means the state was lost.
-  if ← (historyDir root).pathExists then
-    let commits := (← (historyDir root).readDir).filter (·.fileName.endsWith ".pudding")
-    if commits.size > 1 then
-      throw (IO.userError s!"{currentPath root} is missing, but there are saved commits. Restore it from a backup.")
-  let legacy := dir / "site.pudding"
-  return Head.start (← if ← legacy.pathExists then Store.load legacy else pure Store.empty)
-
-private def readRevision (root : System.FilePath) (id : String) : IO Revision := do
-  let file ← Store.load (revisionPath root id)
-  let #[value] := file.roots "commit" | throw (IO.userError s!"invalid commit file {id}")
-  let r : Revision ← IO.ofExcept (decode value)
-  unless r.id == id do throw (IO.userError s!"commit file {id} does not match its ID")
-  return r
-
-/-- A commit and its state. This steps back from the current state, so the cost depends only on how far
-back the commit is. Commits that are not part of the current history are unknown. -/
-def Head.at? (head : Head) (root : System.FilePath) (id : String) : IO (Option (Revision × Store)) := do
-  if let some first := head.unsaved then
-    return if id == head.id then some (first, head.state) else none
-  unless validId id && (← (revisionPath root id).pathExists) do return none
-  let mut current := head.id
-  let mut state := head.state
+/-- Find an earlier version. Only the links between commits are followed, and its state is read directly. -/
+def Version.find? (v : Version) (id : String) : IO (Option Version) := do
+  if id == emptyId then return some { v with commit := none }
+  let some log := v.log | return none
+  let mut next := v.commit
   repeat
-    let r ← readRevision root current
-    if current == id then return some (r, state)
-    let some parent := r.parent | return none
-    state ← IO.ofExcept (r.revert state)
-    current := parent
+    let some commit := next | return none
+    if hexId commit.hash == id then return some { v with commit := some commit }
+    next ← commit.previous.mapM (getCommit log)
   return none
-
-/-- Like `at?`, but reading the current state opens no commit files. -/
-def Head.state? (head : Head) (root : System.FilePath) (id : String) : IO (Option Store) := do
-  if id == head.id then return some head.state
-  return (← head.at? root id).map Prod.snd
 
 inductive Rejection where
   | unknownBase
@@ -170,71 +108,124 @@ inductive Rejection where
   | conflict (head : String) (scopes : Array String)
   deriving ToJson, FromJson, Repr
 
-/-- Three-way reconciliation against an immutable base. Additions merge. Removing a root that someone
+/-- Three-way reconciliation against an immutable base. Additions merge. Removing a member that someone
 else has already removed is a conflict, unless both edits have the same result. Returns the changes
 still to be made. -/
-def Head.reconcile (head : Head) (base : Store) (tx : Transaction) : Except Rejection (Array Change) := do
+def reconcile (headId : String) (head base : Store) (proposed : Array Change) :
+    Except Rejection (Array Change) := do
   let mut touched : Std.HashSet String := {}
   let mut conflicts := #[]
   let mut changes := #[]
-  for c in tx.changes do
+  for c in proposed do
     if c.scope.isEmpty || touched.contains c.scope then throw (.invalid "Invalid or repeated scope")
     touched := touched.insert c.scope
     unless (c.add ++ c.remove).all Value.canonical do throw (.invalid "Value is not in canonical form")
     let added := Std.HashSet.ofArray c.add
     let removed := Std.HashSet.ofArray c.remove
     if added.size != c.add.size || removed.size != c.remove.size || c.add.any removed.contains then
-      throw (.invalid "Repeated or contradictory root value")
+      throw (.invalid "Repeated or contradictory member")
     -- Only differences from the base count as edits.
     let add := c.add.filter (!base.contains c.scope ·)
     let remove := c.remove.filter (base.contains c.scope ·)
-    let missing := add.filter (!head.state.contains c.scope ·)
-    let remaining := remove.filter (head.state.contains c.scope ·)
+    let missing := add.filter (!head.contains c.scope ·)
+    let remaining := remove.filter (head.contains c.scope ·)
     unless missing.isEmpty && remaining.isEmpty do
       if remaining.size != remove.size then conflicts := conflicts.push c.scope
       else changes := changes.push ⟨c.scope, missing, remaining⟩
-  unless conflicts.isEmpty do throw (.conflict head.id conflicts)
+  unless conflicts.isEmpty do throw (.conflict headId conflicts)
   return changes.qsort fun a b => a.scope < b.scope
 
-/-- Only the lock owner writes, so an existing staging file was left by a crash. -/
-private def writeStore (path : System.FilePath) (store : Store) : IO Unit := do
-  let staging := path.addExtension "writing"
-  if ← staging.pathExists then IO.FS.removeFile staging
-  store.save path
+/-- A pointer move conflicts if someone else has moved that pointer since the base, unless it now has the
+same target. Returns the moves still to be made. -/
+def reconcileMoves (head base : Version) (proposed : Array Move) : IO (Except Rejection (Array Move)) := do
+  let mut touched : Std.HashSet (String × String) := {}
+  let mut conflicts := #[]
+  let mut moves := #[]
+  for m in proposed do
+    if m.scope.isEmpty || m.name.isEmpty || touched.contains (m.scope, m.name) then
+      return .error (.invalid "Invalid or repeated pointer")
+    touched := touched.insert (m.scope, m.name)
+    unless m.target.all fun t => t.value.canonical && t.layout.all Value.canonical do
+      return .error (.invalid "Value is not in canonical form")
+    let before ← base.pointer? m.scope m.name
+    let now ← head.pointer? m.scope m.name
+    if m.target != before && m.target != now then
+      if before != now then
+        unless conflicts.contains m.scope do conflicts := conflicts.push m.scope
+      else moves := moves.push m
+  unless conflicts.isEmpty do return .error (.conflict head.id conflicts)
+  return .ok moves
 
-private def writeRevision (root : System.FilePath) (r : Revision) : IO Unit := do
-  IO.FS.createDirAll (historyDir root)
-  writeStore (revisionPath root r.id) (← IO.ofExcept (Store.empty.insert r "commit"))
-
-private def writeCurrent (root : System.FilePath) (id : String) (state : Store) : IO Unit := do
-  let file := state.mapScopes fun s => some (dataPrefix ++ s)
-  writeStore (currentPath root) (← IO.ofExcept (file.insertValue headScope (.str id)))
-
-/-- All publishers, embedded or remote, read the current commit again under the same OS lock. Each commit
-file is written before `current.pudding` is replaced. A crash between the two leaves an unused file. -/
-def publish (root : System.FilePath) (author : String) (tx : Transaction) : IO (Except Rejection String) := do
+private def withLock (root : System.FilePath) (action : IO α) : IO α := do
   let dir := root / ".pudding"
   IO.FS.createDirAll dir
   let lock ← IO.FS.Handle.mk (dir / "history.lock") .append
   lock.lock
-  try
-    let head ← Head.load root
-    let some base ← head.state? root tx.base | return .error .unknownBase
-    if tx.strict == some true && tx.base != head.id then return .error (.conflict head.id #[])
-    match head.reconcile base tx with
-    | .error e => return .error e
-    | .ok changes =>
-      match advance head.state changes with
-      | .error e => return .error (.invalid e)
-      | .ok (state, forward, undo) =>
-        if let some first := head.unsaved then
-          writeRevision root first
-          writeCurrent root head.id head.state
-        if changes.isEmpty then return .ok head.id
-        let r : Revision := ⟨some head.id, some tx.base, author, tx.message, digest forward, undo⟩
-        writeRevision root r
-        writeCurrent root r.id state
-        return .ok r.id
-  finally lock.unlock
+  try action finally lock.unlock
+
+/-- All publishers, embedded or remote, read the current version again under the same OS lock. -/
+def publish (root : System.FilePath) (author : String) (tx : Transaction) : IO (Except Rejection String) :=
+  withLock root do
+    let head ← Version.current root
+    let some base ← head.find? tx.base | return .error .unknownBase
+    if tx.strict == some true && base.id != head.id then return .error (.conflict head.id #[])
+    let state ← head.state
+    let baseState ← if base.id == head.id then pure state else base.state
+    let changes := reconcile head.id state baseState tx.changes
+    let moves ← reconcileMoves head base (tx.moves.getD #[])
+    match changes, moves with
+    | .error (.conflict id a), .error (.conflict _ b) =>
+      return .error (.conflict id (a ++ b.filter (!a.contains ·)))
+    | .error e, _ | _, .error e => return .error e
+    | .ok changes, .ok moves =>
+      if changes.isEmpty && moves.isEmpty then return .ok head.id
+      let log ← Log.open (currentPath root) (writable := true)
+      let commit ← Repo.commit log author tx.message changes moves (base.commit.map (·.link))
+      return .ok (hexId commit.hash)
+
+/-- Convert a version 3 database. Every version is compared with the original before the new file is put
+in place. The old files are not changed. Commit IDs do change. Returns the number of commits. -/
+def migrate (root : System.FilePath) : IO Nat := withLock root do
+  let target := currentPath root
+  if ← target.pathExists then throw (IO.userError s!"{target} already exists")
+  let site := root / ".pudding" / "site.pudding"
+  let old ← if ← (Legacy.currentPath root).pathExists then
+      (← Legacy.versions root).mapM fun (r, state) => return (some (Legacy.revisionId r, r.parent, r.base), r.author, r.message, state)
+    else if ← site.pathExists then pure #[(none, "", "Initial snapshot", ← Store.load site)]
+    else throw (IO.userError "there is no older database to convert")
+  let temporary := target.addExtension "migrating"
+  for path in [temporary, temporary.addExtension "index"] do
+    if ← path.pathExists then IO.FS.removeFile path
+  let log ← Log.open temporary (writable := true)
+  let mut state := Store.empty
+  let mut links : Std.HashMap String Link := {}
+  let mut commits := #[]
+  for (ids, author, message, next) in old do
+    let base ← match ids with
+      | some (_, _, some base) =>
+        let some link := links[base]? | throw (IO.userError "an old commit has an unknown base")
+        pure (some link)
+      | _ => pure none
+    let commit ← Repo.commit log author message (diff state next) #[] base
+    if let some (id, _) := ids then links := links.insert id commit.link
+    commits := commits.push commit
+    state := next
+  -- Read the new file from disk, and compare every version and its details with the original.
+  let reader ← Log.open temporary
+  discard reader.verify
+  let mut next ← head? reader
+  for (ids, author, message, expected) in old.reverse do
+    let some commit := next | throw (IO.userError "the converted database is missing a version")
+    let converted ← Version.state ⟨some reader, some commit⟩
+    unless (diff expected converted).isEmpty && commit.author == author && commit.message == message &&
+        commit.base == (ids.bind (·.2.2)).bind (links[·]?) do
+      throw (IO.userError "a converted version does not match the original")
+    next ← commit.previous.mapM (getCommit reader)
+  if next.isSome then throw (IO.userError "the converted database has an extra version")
+  IO.FS.rename temporary target
+  if let some parent := target.parent then (← File.open parent).sync
+  let index := temporary.addExtension "index"
+  if ← index.pathExists then IO.FS.removeFile index
+  return commits.size
 
 end PuddingDB.History

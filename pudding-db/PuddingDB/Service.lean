@@ -62,25 +62,34 @@ def handle (root : System.FilePath) (args : Lean.Json) : IO Lean.Json := do
       | .error (.invalid msg) => return err "invalid_transaction" (toJson msg)
       | .error (.conflict h keys) =>
         return err "conflict" (Lean.Json.mkObj [("head", toJson h), ("scopes", toJson keys)])
-  unless ["read","public","query"].contains op do return err "unknown_operation"
+  unless ["read","public","query","pointer"].contains op do return err "unknown_operation"
   if op == "read" && actor.user.role != .admin then return err "forbidden"
-  let head ← Head.load root
+  let head ← Version.current root
   let commit? : Except String (Option String) := match args.getObjVal? "commit" with
     | .error _ => .ok none
     | .ok v => fromJson? v
   let .ok requested := commit? | return err "invalid_commit"
   let id := requested.getD head.id
-  if op == "read" then
-    let some (r, all) ← head.at? root id | return err "unknown_commit"
-    let view : Socket.Checkout := ⟨id, r.parent, r.base, r.author, r.message, diff .empty all⟩
-    return Lean.Json.mkObj [("commit", toJson view)]
-  let some all ← head.state? root id | return err "unknown_commit"
+  let some version ← head.find? id | return err "unknown_commit"
   -- Access depends on scopes, so the service needs no application types.
   let visible := fun scope => actor.user.role == .admin || scope == publicScope
+  if op == "pointer" then
+    let .ok scope := args.getObjValAs? String "scope" | return err "invalid_request"
+    let .ok name := args.getObjValAs? String "name" | return err "invalid_request"
+    unless visible scope do return err "forbidden"
+    return Lean.Json.mkObj [("id", toJson id), ("target", toJson (← version.pointer? scope name))]
+  if op == "read" then
+    let parents ← version.parents
+    let view : Socket.Checkout := ⟨id, parents.map (·.1), parents.map (·.2),
+      (version.commit.map (·.author)).getD "", (version.commit.map (·.message)).getD "",
+      diff .empty (← version.state)⟩
+    return Lean.Json.mkObj [("commit", toJson view)]
   if op == "query" then
-    match ← query actor.user.role args (all.select · visible) with
+    let all ← version.state visible
+    match ← query actor.user.role args (all.select ·) with
     | .ok result => return result.setObjVal! "commit" (toJson id)
     | .error e => return err "invalid_query" (toJson e)
+  let all ← version.state (· == publicScope)
   return Lean.Json.mkObj [("id", toJson id), ("values", toJson (all.roots publicScope))]
 
 end PuddingDB.Service
