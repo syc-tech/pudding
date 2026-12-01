@@ -283,9 +283,10 @@ def Log.rollback (log : Log) : IO Unit := do
   log.entries.set {}
 
 private def Index.finish (ix : Index) (id : UInt64) (tip : Tip) : IO Unit := do
-  -- Force the slots to disk before writing the header that says they are complete.
+  -- The slots must reach the disk before the header that says they are complete. Nothing else depends on
+  -- when they do, because the index can be rebuilt, so a barrier is enough.
   let file ← ix.file.get
-  file.sync
+  file.barrier
   let header := putWord (putWord (putWord (putWord .empty indexMagic) id) (← ix.capacity.get).toUInt64)
     (← ix.count.get).toUInt64
   file.write 0 (putHash (putWord header tip.length.toUInt64) tip.hash |>.extract 0 indexHeader)

@@ -35,5 +35,10 @@ opaque truncate (file : @& File) (size : UInt64) : IO Unit
 @[extern "pudding_file_sync"]
 opaque sync (file : @& File) : IO Unit
 
+/-- Keep earlier writes to a file ahead of later ones on disk. Unlike `sync`, this can return before
+they are on disk, so never use it to decide that data is safe. -/
+@[extern "pudding_file_barrier"]
+opaque barrier (file : @& File) : IO Unit
+
 end File
 end PuddingDB

@@ -45,7 +45,7 @@ abbrev Parser := ReaderT ByteArray (StateT Nat Option)
 def take (size : Nat) : Parser Nat := fun bytes start =>
   if start + size ≤ bytes.size then some (start, start + size) else none
 
-def getByte : Parser UInt8 := fun bytes start =>
+@[inline] def getByte : Parser UInt8 := fun bytes start =>
   if h : start < bytes.size then some (bytes[start], start + 1) else none
 
 def getNat (scale value : Nat := 0) : Parser Nat := fun bytes start =>
@@ -56,12 +56,12 @@ def getNat (scale value : Nat := 0) : Parser Nat := fun bytes start =>
   else none
 termination_by bytes start => bytes.size - start
 
-def getText (size : Nat) : Parser String := fun bytes start =>
+@[inline] def getText (size : Nat) : Parser String := fun bytes start =>
   if start + size ≤ bytes.size then
     (String.fromUTF8? (bytes.extract start (start + size))).map (·, start + size)
   else none
 
-def getAtom (size : Nat) : Parser Atom := do
+@[inline] def getAtom (size : Nat) : Parser Atom := do
   let some kind := Kind.ofByte? (← getByte) | failure
   return ⟨kind, ← getText size⟩
 
@@ -69,20 +69,20 @@ def getDigest : Parser Hash := fun bytes start =>
   if start + 32 ≤ bytes.size then some (getHash bytes start, start + 32) else none
 
 /-- Links only point backwards, so following them always ends. -/
-def getBack (self : Nat) (distance : Nat) : Parser Nat :=
+@[inline] def getBack (self : Nat) (distance : Nat) : Parser Nat :=
   if 0 < distance ∧ distance ≤ self then pure (self - distance) else failure
 
-def getLink (self : Nat) : Parser Link := do
+@[inline] def getLink (self : Nat) : Parser Link := do
   let n ← getNat
   if n % 2 = 1 then return .atom (← getAtom (n / 2)) else return .at (← getBack self (n / 2))
 
-def getEdge (self : Nat) : Parser Edge := do return (← getLink self, ← getLink self)
+@[inline] def getEdge (self : Nat) : Parser Edge := do return (← getLink self, ← getLink self)
 
-def getTimes (get : Parser α) : Nat → List α → Parser (List α)
+@[specialize] def getTimes (get : Parser α) : Nat → List α → Parser (List α)
   | 0, found => return found.reverse
   | n + 1, found => do getTimes get n ((← get) :: found)
 
-def getMany (get : Parser α) : Parser (List α) := do getTimes get (← getNat) []
+@[specialize] def getMany (get : Parser α) : Parser (List α) := do getTimes get (← getNat) []
 
 def Record.decode (self : Nat) : Parser Record := do
   match ← getByte with

@@ -84,3 +84,15 @@ LEAN_EXPORT lean_obj_res pudding_file_sync(b_lean_obj_arg file) {
     do result = fsync(file_fd(file)); while (result != 0 && errno == EINTR);
     return result == 0 ? lean_io_result_mk_ok(lean_box(0)) : io_error(errno);
 }
+
+// Everything written to this file so far reaches the disk before anything written later. This can return
+// sooner than a full sync. If barriers are not supported, use a full sync, because on macOS fsync alone
+// does not keep the drive's writes in order.
+LEAN_EXPORT lean_obj_res pudding_file_barrier(b_lean_obj_arg file) {
+#ifdef F_BARRIERFSYNC
+    int result;
+    do result = fcntl(file_fd(file), F_BARRIERFSYNC); while (result == -1 && errno == EINTR);
+    if (result != -1) return lean_io_result_mk_ok(lean_box(0));
+#endif
+    return pudding_file_sync(file);
+}

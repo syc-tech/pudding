@@ -103,7 +103,9 @@ need to back up `store.pudding`.
 
 The engine is written in Lean. `native/file.c` contains the only C code in the
 database itself. It opens files, reads and writes at a position, gets or
-changes a file's size, and forces data to disk.
+changes a file's size, forces data to disk, and keeps writes in order. Only the
+index relies on write order alone, because it can be rebuilt. The data and the
+current version are always forced to disk.
 
 Reading checks a record's format, but does not calculate every hash again.
 `Log.verify` checks the whole file: every hash, the order of every node's

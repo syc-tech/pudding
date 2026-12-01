@@ -26,6 +26,7 @@ def main : IO Unit := IO.FS.withTempDir fun dir => do
   file.truncate 5
   check ((← file.size) == 5 && (← file.read 0 100) == "hello".toUTF8) "truncate"
   file.sync
+  file.barrier
   let large := ByteArray.mk ((Array.range 3000000).map (·.toUInt8))
   file.write 5 large
   check ((← file.read 5 3000000) == large) "large write and read"
