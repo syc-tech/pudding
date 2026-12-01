@@ -9,7 +9,90 @@ inductive Value where
   | int (value : Int)
   | seq (items : Array Value)
   | ctor (name : String) (args : Array (String × Value))
-  deriving BEq, Hashable, Inhabited, Repr
+  deriving Hashable, Inhabited, Repr
+
+/- `deriving BEq` gives an opaque function here, so nothing could be proved about it. -/
+mutual
+def Value.beq : Value → Value → Bool
+  | .str a, .str b => a == b
+  | .int a, .int b => a == b
+  | .seq ⟨xs⟩, .seq ⟨ys⟩ => Value.beqItems xs ys
+  | .ctor a ⟨xs⟩, .ctor b ⟨ys⟩ => a == b && Value.beqArgs xs ys
+  | _, _ => false
+
+def Value.beqItems : List Value → List Value → Bool
+  | [], [] => true
+  | x :: xs, y :: ys => x.beq y && Value.beqItems xs ys
+  | _, _ => false
+
+def Value.beqArgs : List (String × Value) → List (String × Value) → Bool
+  | [], [] => true
+  | (a, x) :: xs, (b, y) :: ys => a == b && x.beq y && Value.beqArgs xs ys
+  | _, _ => false
+end
+
+instance : BEq Value := ⟨Value.beq⟩
+
+mutual
+theorem Value.eq_of_beq : ∀ (a b : Value), a.beq b = true → a = b
+  | .str a, b, h => by cases b <;> simp_all [Value.beq]
+  | .int a, b, h => by cases b <;> simp_all [Value.beq]
+  | .seq ⟨xs⟩, b, h => by
+    cases b with
+    | seq ys =>
+      obtain ⟨ys⟩ := ys
+      rw [Value.beq] at h
+      rw [Value.eq_of_beqItems xs ys h]
+    | str | int | ctor => simp [Value.beq] at h
+  | .ctor a ⟨xs⟩, b, h => by
+    cases b with
+    | ctor b ys =>
+      obtain ⟨ys⟩ := ys
+      simp only [Value.beq, Bool.and_eq_true, beq_iff_eq] at h
+      rw [h.1, Value.eq_of_beqArgs xs ys h.2]
+    | str | int | seq => simp [Value.beq] at h
+
+theorem Value.eq_of_beqItems : ∀ (xs ys : List Value), Value.beqItems xs ys = true → xs = ys
+  | [], ys, h => by cases ys <;> simp_all [Value.beqItems]
+  | x :: xs, ys, h => by
+    cases ys with
+    | nil => simp [Value.beqItems] at h
+    | cons y ys =>
+      simp only [Value.beqItems, Bool.and_eq_true] at h
+      rw [Value.eq_of_beq x y h.1, Value.eq_of_beqItems xs ys h.2]
+
+theorem Value.eq_of_beqArgs : ∀ (xs ys : List (String × Value)), Value.beqArgs xs ys = true → xs = ys
+  | [], ys, h => by cases ys <;> simp_all [Value.beqArgs]
+  | (a, x) :: xs, ys, h => by
+    cases ys with
+    | nil => simp [Value.beqArgs] at h
+    | cons y ys =>
+      obtain ⟨b, y⟩ := y
+      simp only [Value.beqArgs, Bool.and_eq_true, beq_iff_eq] at h
+      rw [h.1.1, Value.eq_of_beq x y h.1.2, Value.eq_of_beqArgs xs ys h.2]
+end
+
+mutual
+theorem Value.beq_self : ∀ (a : Value), a.beq a = true
+  | .str _ | .int _ => by simp [Value.beq]
+  | .seq ⟨xs⟩ => by rw [Value.beq]; exact Value.beqItems_self xs
+  | .ctor _ ⟨xs⟩ => by simp only [Value.beq, beq_self_eq_true, Bool.true_and]; exact Value.beqArgs_self xs
+
+theorem Value.beqItems_self : ∀ (xs : List Value), Value.beqItems xs xs = true
+  | [] => by rw [Value.beqItems]
+  | x :: xs => by rw [Value.beqItems, Value.beq_self x, Value.beqItems_self xs]; rfl
+
+theorem Value.beqArgs_self : ∀ (xs : List (String × Value)), Value.beqArgs xs xs = true
+  | [] => by rw [Value.beqArgs]
+  | (a, x) :: xs => by simp [Value.beqArgs, Value.beq_self x, Value.beqArgs_self xs]
+end
+
+/-- `==` is true exactly when two values are equal. -/
+instance : LawfulBEq Value where
+  eq_of_beq h := Value.eq_of_beq _ _ h
+  rfl := Value.beq_self _
+
+instance : DecidableEq Value := instDecidableEqOfLawfulBEq
 
 /-- Put arguments in canonical order. Repeated names are kept, so `Value.canonical` can reject them. -/
 def Value.make (name : String) (args : Array (String × Value)) : Value :=

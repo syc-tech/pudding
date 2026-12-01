@@ -25,7 +25,7 @@ order, whitespace and comments. Different layouts can share one object. -/
 structure Target where
   value : Value
   layout : Option Value := none
-  deriving BEq, Inhabited, Repr, Lean.ToJson, Lean.FromJson
+  deriving DecidableEq, Inhabited, Repr, Lean.ToJson, Lean.FromJson
 
 def Target.canonical (t : Target) : Bool := t.value.canonical && t.layout.all Value.canonical
 

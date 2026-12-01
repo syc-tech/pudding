@@ -1,5 +1,6 @@
 import PuddingDB
 import PuddingDB.Repo
+import PuddingDB.Merge
 import PuddingDB.View
 import PuddingDB.Legacy
 import Leancrypto.Codec.Hex
@@ -47,6 +48,16 @@ def hexId (h : Merkle.Hash) : String := Leancrypto.Codec.Hex.encodeString (Merkl
 structure Version where
   log : Option Log
   commit : Option Commit
+
+/-- The empty version of a new database has no log, so there is nothing to read. -/
+def Version.store (v : Version) : Log.Store IO :=
+  match v.log with
+  | some log => log.store
+  | none =>
+    let fail := fun {α : Type} (message : String) => (throw (IO.userError message) : IO α)
+    let missing := fun {α : Type} => fail (α := α) "there is no database"
+    { fail, atom? := fun _ => missing, node := fun _ => missing, hash := fun _ => missing,
+      putAtom := fun _ => missing, putNode := fun _ _ => missing }
 
 def Version.id (v : Version) : String := (v.commit.map fun c => hexId c.hash).getD emptyId
 
@@ -115,54 +126,6 @@ inductive Rejection where
   | conflict (head : String) (scopes : Array String)
   deriving ToJson, FromJson, Repr
 
-/-- Three-way reconciliation against an immutable base. Additions merge. Removing a member that someone
-else has already removed is a conflict, unless both edits have the same result. Returns the changes
-still to be made. -/
-def reconcile (headId : String) (head base : Store) (proposed : Array Change) :
-    Except Rejection (Array Change) := do
-  let mut touched : Std.HashSet String := {}
-  let mut conflicts := #[]
-  let mut changes := #[]
-  for c in proposed do
-    if c.scope.isEmpty || touched.contains c.scope then throw (.invalid "Invalid or repeated scope")
-    touched := touched.insert c.scope
-    unless (c.add ++ c.remove).all Value.canonical do throw (.invalid "Value is not in canonical form")
-    let added := Std.HashSet.ofArray c.add
-    let removed := Std.HashSet.ofArray c.remove
-    if added.size != c.add.size || removed.size != c.remove.size || c.add.any removed.contains then
-      throw (.invalid "Repeated or contradictory member")
-    -- Only differences from the base count as edits.
-    let add := c.add.filter (!base.contains c.scope ·)
-    let remove := c.remove.filter (base.contains c.scope ·)
-    let missing := add.filter (!head.contains c.scope ·)
-    let remaining := remove.filter (head.contains c.scope ·)
-    unless missing.isEmpty && remaining.isEmpty do
-      if remaining.size != remove.size then conflicts := conflicts.push c.scope
-      else changes := changes.push ⟨c.scope, missing, remaining⟩
-  unless conflicts.isEmpty do throw (.conflict headId conflicts)
-  return changes.qsort fun a b => a.scope < b.scope
-
-/-- A pointer move conflicts if someone else has moved that pointer since the base, unless it now has the
-same target. Returns the moves still to be made. -/
-def reconcileMoves (head base : Version) (proposed : Array Move) : IO (Except Rejection (Array Move)) := do
-  let mut touched : Std.HashSet (String × String) := {}
-  let mut conflicts := #[]
-  let mut moves := #[]
-  for m in proposed do
-    if m.scope.isEmpty || m.name.isEmpty || touched.contains (m.scope, m.name) then
-      return .error (.invalid "Invalid or repeated pointer")
-    touched := touched.insert (m.scope, m.name)
-    unless m.target.all fun t => t.value.canonical && t.layout.all Value.canonical do
-      return .error (.invalid "Value is not in canonical form")
-    let before ← base.pointer? m.scope m.name
-    let now ← head.pointer? m.scope m.name
-    if m.target != before && m.target != now then
-      if before != now then
-        unless conflicts.contains m.scope do conflicts := conflicts.push m.scope
-      else moves := moves.push m
-  unless conflicts.isEmpty do return .error (.conflict head.id conflicts)
-  return .ok moves
-
 private def withLock (root : System.FilePath) (action : IO α) : IO α := do
   let dir := root / ".pudding"
   IO.FS.createDirAll dir
@@ -176,18 +139,14 @@ def publish (root : System.FilePath) (author : String) (tx : Transaction) : IO (
     let head ← Version.current root
     let some base ← head.find? tx.base | return .error .unknownBase
     if tx.strict == some true && base.id != head.id then return .error (.conflict head.id #[])
-    let state ← head.state
-    let baseState ← if base.id == head.id then pure state else base.state
-    let changes := reconcile head.id state baseState tx.changes
-    let moves ← reconcileMoves head base (tx.moves.getD #[])
-    match changes, moves with
-    | .error (.conflict id a), .error (.conflict _ b) =>
-      return .error (.conflict id (a ++ b.filter (!a.contains ·)))
-    | .error e, _ | _, .error e => return .error e
-    | .ok changes, .ok moves =>
+    match ← plan head.store base.commit head.commit tx.changes.toList (tx.moves.getD #[]).toList with
+    | .error (.invalid message) => return .error (.invalid message)
+    | .error (.conflict scopes) => return .error (.conflict head.id scopes.toArray)
+    | .ok (changes, moves) =>
       if changes.isEmpty && moves.isEmpty then return .ok head.id
+      -- The lock is still held, so this opens the version that the plan was made for.
       let log ← Log.open (currentPath root) (writable := true)
-      let commit ← Repo.commit log author tx.message changes moves (base.commit.map (·.link))
+      let commit ← Repo.commit log author tx.message changes.toArray moves.toArray (base.commit.map (·.link))
       return .ok (hexId commit.hash)
 
 /-- Convert a version 3 database. Every version is compared with the original before the new file is put

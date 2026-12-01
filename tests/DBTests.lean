@@ -156,7 +156,7 @@ def main : IO Unit := IO.FS.withTempDir fun dir => do
   for bad in [Value.ctor "P" ab.reverse, .make "P" #[("a", .int 1), ("a", .int 2)],
       .seq #[.ctor "Q" #[("x", .ctor "P" ab.reverse)]]] do
     check (!(Store.empty.insertValue "main" bad).isOk) "invalid values are rejected, never changed"
-    check (!(History.reconcile "" .empty .empty #[{ scope := "main", add := #[bad] }]).isOk) "commits reject invalid values"
+    check (Repo.invalid? [{ scope := "main", add := #[bad] }] []).isSome "commits reject invalid values"
   check (!(Store.empty.insert (Mismatched.mk "hi")).isOk) "an encoder must match its type"
   check (!(Store.empty.insert (Lossy.mk "hi")).isOk) "decoding must preserve the value"
   let good : Checked := ⟨"good", by decide⟩
