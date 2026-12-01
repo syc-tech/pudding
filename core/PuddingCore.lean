@@ -25,7 +25,7 @@ partial def importDocs (root : System.FilePath) : IO PuddingDB.Store := do
   for page in pages do
     if seen.contains page.path then throw (IO.userError s!"duplicate page path {page.path}")
     seen := seen.insert page.path
-    db := db.insert page PuddingDB.publicScope
+    db ← IO.ofExcept (db.insert page PuddingDB.publicScope)
   return db
 where
   walk (settings : Templates.Settings) (pages : Array Page) (dir : System.FilePath) : IO (Array Page) := do
@@ -60,7 +60,7 @@ structure Workspace where
 def checkout (root : System.FilePath) : IO Workspace := do
   if let some c ← PuddingDB.Socket.configured then
     let view ← c.checkout
-    let data := PuddingDB.History.applyChanges .empty view.changes
+    let data ← IO.ofExcept (PuddingDB.History.applyChanges .empty view.changes)
     return ⟨view.id, data, view.parent.isSome || !data.isEmpty, some c⟩
   let j ← PuddingDB.History.Journal.load root
   return ⟨j.head, j.data, (← (databasePath root).pathExists) || !j.data.isEmpty, none⟩
@@ -85,8 +85,8 @@ private def importSnapshot (root : System.FilePath) (old : PuddingDB.Store) : IO
   for page in pages do
     if paths.contains page.path then throw (IO.userError s!"duplicate page path {page.path}")
     paths := paths.insert page.path
-    merged := merged.insert page PuddingDB.publicScope
-  return merged.insert (ImportIndex.mk (pages.map (·.path))) importScope
+    merged ← IO.ofExcept (merged.insert page PuddingDB.publicScope)
+  IO.ofExcept (merged.insert (ImportIndex.mk (pages.map (·.path))) importScope)
 
 def importSite (root : System.FilePath) : IO Unit := do
   let w ← checkout root

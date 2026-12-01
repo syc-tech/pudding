@@ -11,20 +11,33 @@ inductive Value where
   | ctor (name : String) (args : Array (String × Value))
   deriving BEq, Hashable, Inhabited, Repr
 
-/-- Arguments form a named set, so equal applications have one canonical order. -/
+/-- Put arguments in canonical order. Repeated names are kept, so `Value.canonical` can reject them. -/
 def Value.make (name : String) (args : Array (String × Value)) : Value :=
-  .ctor name (args.foldl (fun m (k, v) => m.insert k v) (∅ : Std.TreeMap String Value)).toArray
+  .ctor name (args.toList.mergeSort (fun a b => a.1 ≤ b.1)).toArray
+
+def strictlyAscending : List String → Bool
+  | a :: b :: rest => decide (a < b) && strictlyAscending (b :: rest)
+  | _ => true
+
+/-- Each value has one valid form, with strictly ascending argument names at every level. -/
+def Value.canonical : Value → Bool
+  | .str _ | .int _ => true
+  | .seq items => items.attach.all fun ⟨item, _⟩ => item.canonical
+  | .ctor _ args => strictlyAscending (args.toList.map Prod.fst) &&
+      args.attach.all fun ⟨arg, _⟩ => arg.2.canonical
+termination_by value => sizeOf value
+decreasing_by
+  all_goals simp_wf
+  · have := Array.sizeOf_lt_of_mem ‹_ ∈ items›; omega
+  · have := Array.sizeOf_lt_of_mem ‹_ ∈ args›
+    have : sizeOf arg.2 < sizeOf arg := by cases arg; simp; omega
+    omega
 
 /-- The arguments in the requested order, if the constructor and its argument names match exactly. -/
 def Value.fields? (value : Value) (name : String) (names : Array String) : Option (Array Value) := do
   let .ctor actual args := value | none
   guard (actual == name && args.size == names.size)
   names.mapM fun key => (args.find? (·.1 == key)).map Prod.snd
-
-/-- The triple predicate naming a node's constructor. Lean argument names cannot clash with it. -/
-def headPredicate := "@"
-/-- The head of a sequence node. This is not a valid constructor name. -/
-def seqHead := "[]"
 
 partial def Value.toJson : Value → Json
   | .str s => .str s
@@ -42,10 +55,7 @@ partial def Value.fromJson? : Json → Except String Value
   | .null => throw "null is not a value"
   | .obj fields => do
     let #[(name, .obj args)] := fields.toArray | throw "expected one constructor with named arguments"
-    if name.isEmpty || name == seqHead then throw "invalid constructor name"
-    let args ← args.toArray.mapM fun (k, v) => do
-      if k.isEmpty || k == headPredicate then throw "invalid argument name"
-      return (k, ← Value.fromJson? v)
+    let args ← args.toArray.mapM fun (k, v) => do return (k, ← Value.fromJson? v)
     return .make name args
 
 instance : ToJson Value := ⟨Value.toJson⟩
@@ -78,33 +88,79 @@ inductive Shape where
   | sum (ctors : Array (String × Array (String × Nat)))
   deriving BEq, Inhabited, Repr, ToJson, FromJson, ToExpr
 
-/-- A structural pattern, rooted at shape 0. Applications send it with a query. It is never stored. -/
+/-- A structural pattern, rooted at shape 0. Applications send it with a query. It is never stored.
+`refined` means the type also has proof fields, which only the application's decoder can check. -/
 structure Schema where
   shapes : Array Shape
+  refined : Bool := false
   deriving BEq, Inhabited, Repr, ToJson, FromJson, ToExpr
 
 /-- The elaborator computes the pattern at concrete call sites. Generic callers can take `[HasSchema α]`. -/
 class HasSchema (α : Type) where
   schema : Schema
 
-/-- Deriving and schema computation must agree on the predicate for each constructor argument. -/
+/-- The definition of structural matching. Every query uses it, and it always terminates. -/
+def Schema.accepts (schema : Schema) (shape : Nat) (value : Value) : Bool :=
+  match schema.shapes[shape]?, value with
+  | some .any, _ => true
+  | some .str, .str _ => true
+  | some .int, .int _ => true
+  | some .nat, .int n => decide (0 ≤ n)
+  | some (.seq item), .seq items => items.attach.all fun ⟨v, _⟩ => schema.accepts item v
+  | some (.sum ctors), .ctor name args =>
+    match ctors.find? (·.1 == name) with
+    | none => false
+    | some (_, fields) => fields.map Prod.fst == args.map Prod.fst &&
+        args.attach.all fun ⟨arg, _⟩ =>
+          match fields.find? (·.1 == arg.1) with
+          | none => false
+          | some (_, next) => schema.accepts next arg.2
+  | _, _ => false
+termination_by sizeOf value
+decreasing_by
+  all_goals simp_wf
+  · have := Array.sizeOf_lt_of_mem ‹_ ∈ items›; omega
+  · have := Array.sizeOf_lt_of_mem ‹_ ∈ args›
+    have : sizeOf arg.2 < sizeOf arg := by cases arg; simp; omega
+    omega
+
+/-- Decode structural matches. A value that fails a proof is not a value of a refined type, so leave it
+out. For any other type, a failure means the codec and pattern disagree, which is an error. -/
+def Schema.decodeMatches [Decode α] (schema : Schema) (values : Array Value) : Except String (Array α) := do
+  let mut result := #[]
+  for value in values do
+    match decode value with
+    | .ok a => result := result.push a
+    | .error e => unless schema.refined do throw s!"a matching value could not be decoded: {e}"
+  return result
+
+/-- Deriving and schema computation must agree on the name of each constructor argument. -/
 def argumentName (name : Name) (index : Nat) : String :=
   if name.hasMacroScopes || name.isAnonymous then toString index else name.toString (escape := false)
+
+/-- Reject constructors whose stored argument names would be ambiguous. -/
+def checkArgumentNames (ctor : Name) (names : Array String) : MetaM Unit := do
+  unless names.toList.eraseDups.length == names.size do
+    throwError "{ctor} has ambiguous argument names {names}. Give each argument a different name."
 
 namespace SchemaElab
 open Meta Elab Tactic
 
-private abbrev Builder := StateRefT (Array (Expr × Shape)) MetaM
+private structure BuilderState where
+  shapes : Array (Expr × Shape) := #[]
+  refined : Bool := false
+
+private abbrev Builder := StateRefT BuilderState MetaM
 
 private partial def visit (type : Expr) : Builder Nat := do
   let type ← withReducible <| whnf (← instantiateMVars type)
   if type.hasFVar || type.hasExprMVar then throwError "expected a closed type, got {type}"
-  if let some i := (← get).findIdx? (·.1 == type) then return i
-  let i := (← get).size
+  if let some i := (← get).shapes.findIdx? (·.1 == type) then return i
+  let i := (← get).shapes.size
   if i ≥ 256 then throwError "the structure of {type} is too large or is not regular"
-  modify (·.push (type, .any))
+  modify fun s => { s with shapes := s.shapes.push (type, .any) }
   let shape ← shapeOf type
-  modify fun shapes => shapes.set! i (type, shape)
+  modify fun s => { s with shapes := s.shapes.set! i (type, shape) }
   return i
 where
   shapeOf (type : Expr) : Builder Shape := do
@@ -126,8 +182,9 @@ where
         for h : j in [0:xs.size] do
           let decl ← xs[j].fvarId!.getDecl
           -- Proofs are not data. Decoders check them again.
-          unless ← isProp decl.type do
-            fields := fields.push (argumentName decl.userName j, ← visit decl.type)
+          if ← isProp decl.type then modify fun s => { s with refined := true }
+          else fields := fields.push (argumentName decl.userName j, ← visit decl.type)
+        checkArgumentNames ctorName (fields.map Prod.fst)
         return fields
       return (ctorName.toString, fields.qsort fun a b => a.1 < b.1)
     return .sum ctors
@@ -140,12 +197,22 @@ elab "pudding_schema" : tactic => withMainContext do
     replaceMainGoal []
     return
   let .app _ type := target | throwError "expected HasSchema"
-  let (_, shapes) ← (visit type).run #[]
-  let schema : Schema := ⟨shapes.map Prod.snd⟩
+  let (_, state) ← (visit type).run {}
+  let schema : Schema := ⟨state.shapes.map Prod.snd, state.refined⟩
   goal.assign (mkApp2 (mkConst ``HasSchema.mk) type (toExpr schema))
   replaceMainGoal []
 
 end SchemaElab
+
+/-- Encode a value and check that a query for its type would return it. -/
+def toValue {α : Type} [Encode α] [Decode α] (value : α)
+    (pattern : HasSchema α := by pudding_schema) : Except String Value := do
+  let encoded := encode value
+  unless encoded.canonical do throw "the encoder produced repeated or unordered argument names"
+  unless pattern.schema.accepts 0 encoded do throw "the encoded value does not match its type's structure"
+  let decoded : α ← (decode encoded).mapError (s!"the encoded value could not be decoded: {·}")
+  unless encode decoded == encoded do throw "decoding and encoding again changed the value"
+  return encoded
 
 def schemaOf (α : Type) (pattern : HasSchema α := by pudding_schema) : Schema := pattern.schema
 

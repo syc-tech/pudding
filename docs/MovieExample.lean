@@ -74,7 +74,7 @@ private def describe (all : Array Movie) (known : Array Title) (movie : Movie) :
 
 def plugin : Plugins.Module grants where
   -- Queries match nested objects too, so each movie's title is already available.
-  objects := examples.foldl (fun db m => db.insert m) PuddingDB.Store.empty
+  objects := examples.foldlM (fun db m => db.insert m) PuddingDB.Store.empty
   query ctx args := do
     let all ← catalog ctx
     let id := (args.getObjValAs? String "movie").toOption.getD "arrival"
@@ -90,7 +90,7 @@ def plugin : Plugins.Module grants where
     let updated := { m with title := next, revision := m.revision + 1 }
     let after := all.map fun old => if old.id == m.id then updated else old
     let view ← describe after (known.push next) updated
-    return (view, #[Plugins.addObject updated]) }
+    return (view, #[← Plugins.addObject updated]) }
 
 def registry := Plugins.Registry.empty.register "movies" [.readOwn, .writeOwn] plugin
 

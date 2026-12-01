@@ -39,10 +39,12 @@ def diff (old next : Store) : Array Change := Id.run do
     unless add.isEmpty && remove.isEmpty do changes := changes.push ⟨scope, add, remove⟩
   return changes
 
-def applyChanges (data : Store) (changes : Array Change) : Store :=
-  changes.foldl (init := data) fun d c =>
-    let d := c.remove.foldl (fun d v => d.eraseValue c.scope v) d
-    c.add.foldl (fun d v => d.insertValue c.scope v) d
+def applyChanges (data : Store) (changes : Array Change) : Except String Store := do
+  let mut data := data
+  for c in changes do
+    for v in c.remove do data := data.eraseValue c.scope v
+    for v in c.add do data ← data.insertValue c.scope v
+  return data
 
 structure Journal where
   private mk ::
@@ -53,17 +55,17 @@ structure Journal where
 def Journal.head (j : Journal) := j.revisions.back!.1
 def Journal.data (j : Journal) := j.current
 
-def Journal.start (snapshot := Store.empty) : Journal :=
+def Journal.start (snapshot := Store.empty) : Except String Journal := do
   let root : Revision := ⟨none, none, "", "Initial snapshot", diff .empty snapshot⟩
-  ⟨Store.empty.insert root "history", #[(root.id, root)], snapshot⟩
+  return ⟨← Store.empty.insert root "history", #[(root.id, root)], snapshot⟩
 
 def Journal.revision? (j : Journal) (id : String) := (j.revisions.find? (·.1 == id)).map Prod.snd
 
-def Journal.at? (j : Journal) (id : String) : Option Store := Id.run do
+def Journal.at? (j : Journal) (id : String) : Except String (Option Store) := do
   if id == j.head then return some j.current
   let mut d := Store.empty
   for (hash, r) in j.revisions do
-    d := applyChanges d r.changes
+    d ← applyChanges d r.changes
     if hash == id then return some d
   return none
 
@@ -76,7 +78,7 @@ inductive Rejection where
 /-- Three-way reconciliation against an immutable base. Additions merge. Removing a root that someone
 else has already removed is a conflict, unless both edits have the same result. -/
 def Journal.commit (j : Journal) (author : String) (tx : Transaction) : Except Rejection Journal := do
-  let some base := j.at? tx.base | throw .unknownBase
+  let some base ← (j.at? tx.base).mapError .invalid | throw .unknownBase
   if tx.strict == some true && tx.base != j.head then throw (.conflict j.head #[])
   let mut touched : Std.HashSet String := {}
   let mut conflicts := #[]
@@ -84,6 +86,7 @@ def Journal.commit (j : Journal) (author : String) (tx : Transaction) : Except R
   for c in tx.changes do
     if c.scope.isEmpty || touched.contains c.scope then throw (.invalid "Invalid or repeated scope")
     touched := touched.insert c.scope
+    unless (c.add ++ c.remove).all Value.canonical do throw (.invalid "Value is not in canonical form")
     let added := Std.HashSet.ofArray c.add
     let removed := Std.HashSet.ofArray c.remove
     if added.size != c.add.size || removed.size != c.remove.size || c.add.any removed.contains then
@@ -100,14 +103,15 @@ def Journal.commit (j : Journal) (author : String) (tx : Transaction) : Except R
   if changes.isEmpty then return j
   changes := changes.qsort fun a b => a.scope < b.scope
   let r : Revision := ⟨some j.head, some tx.base, author, tx.message, changes⟩
-  return ⟨j.archive.insert r "history", j.revisions.push (r.id, r), applyChanges j.current changes⟩
+  let archive ← (j.archive.insert r "history").mapError .invalid
+  return ⟨archive, j.revisions.push (r.id, r), ← (applyChanges j.current changes).mapError .invalid⟩
 
 def archivePath (root : System.FilePath) := root / ".pudding" / "history.pudding"
 
 def Journal.load (root : System.FilePath) : IO Journal := do
   unless ← (archivePath root).pathExists do
     let legacy := root / ".pudding" / "site.pudding"
-    return Journal.start (← if ← legacy.pathExists then Store.load legacy else pure Store.empty)
+    return ← IO.ofExcept <| Journal.start (← if ← legacy.pathExists then Store.load legacy else pure Store.empty)
   let archive ← Store.load (archivePath root)
   -- Read roots only. Stored user values could have the same structure as a revision.
   let records : Array Revision ← IO.ofExcept ((archive.roots "history").mapM decode)
@@ -127,7 +131,7 @@ def Journal.load (root : System.FilePath) : IO Journal := do
     let id := r.id
     revisions := revisions.push (id, r)
     known := known.insert id
-    data := applyChanges data r.changes
+    data ← IO.ofExcept (applyChanges data r.changes)
   return ⟨archive, revisions, data⟩
 
 def Journal.save (j : Journal) (root : System.FilePath) : IO Unit := do

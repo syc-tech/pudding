@@ -67,7 +67,7 @@ def handle (root : System.FilePath) (args : Lean.Json) : IO Lean.Json := do
   let .ok requested := commit? | return err "invalid_commit"
   let id := requested.getD j.head
   let some r := j.revision? id | return err "unknown_commit"
-  let some all := j.at? id | return err "unknown_commit"
+  let some all ← IO.ofExcept (j.at? id) | return err "unknown_commit"
   -- Access depends on scopes, so the service needs no application types.
   let visible := fun scope => actor.user.role == .admin || scope == publicScope
   if op == "query" then

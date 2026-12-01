@@ -26,31 +26,33 @@ structure Addition where
   private mk ::
   private value : Value
 
-def addObject {α : Type} [Encode α] (value : α) : Addition := ⟨encode value⟩
+def addObject {α : Type} [Encode α] [Decode α] (value : α)
+    (pattern : HasSchema α := by pudding_schema) : Except String Addition := do
+  return ⟨← toValue value pattern⟩
 
 structure WriteAction (grants : List Capability) where
   permitted : Capability.writeOwn ∈ grants := by decide
   run : Context grants → Json → Except String (Json × Array Addition)
 
 structure Module (grants : List Capability) where
-  objects : Store := Store.empty
+  objects : Except String Store := .ok Store.empty
   query : Context grants → Json → Except String Json
   action : Option (WriteAction grants) := none
 
 /-- Mount names cannot contain a colon, so plugin scopes cannot clash with each other or the host's. -/
 private def pluginScope (name : String) : String := "plugin:" ++ name
 
-private def context (name : String) (objects db : Store) : Context grants where
+private def context (name : String) (objects : Except String Store) (db : Store) : Context grants where
   own _ α _ pattern := do
-    let declared := objects.select pattern.schema
+    let declared := (← objects).select pattern.schema
     let saved := db.select pattern.schema (· == pluginScope name)
     let mut seen : Std.HashSet Value := {}
-    let mut values : Array α := #[]
+    let mut values := #[]
     for v in declared ++ saved do
       unless seen.contains v do
-        values := values.push (← decode v)
+        values := values.push v
         seen := seen.insert v
-    return values
+    pattern.schema.decodeMatches values
   pages _ := do return (← db.query Page publicScope).map API.PageResponse.ofPage
 
 structure Installed where
@@ -82,7 +84,7 @@ def Registry.register (r : Registry names) (name : String) (grants : List Capabi
   let query db := m.query (context name m.objects db)
   let action := m.action.map fun a db args => do
     let (out, additions) ← a.run (context name m.objects db) args
-    let db := additions.foldl (fun s entry =>
+    let db ← additions.foldlM (fun s entry =>
       s.insertValue (pluginScope name) entry.value) db
     return (out, db)
   .mount name ⟨query, action⟩ r fresh valid

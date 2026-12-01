@@ -12,7 +12,9 @@ abbrev Source := Schema → Array Value
 
 def resolveType (aliases : Aliases) (name : String) : Except String Schema :=
   match aliases.lookup name with
-  | some schema => .ok schema
+  | some schema =>
+    if schema.refined then .error s!"{name} has proof fields, which the server cannot check. Use find in the application."
+    else .ok schema
   | none => .error s!"Bind {name} to a Lean type on the client"
 
 def field (row : Value) (path : String) : Except String Value :=

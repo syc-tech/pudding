@@ -1,5 +1,7 @@
 import PuddingCore
 import PuddingCore.Server
+import PuddingDB.Correctness
+import PuddingDB.Datalog
 import Std.Http.Test.Helpers
 
 open PuddingDB Lean
@@ -19,6 +21,43 @@ private structure Pair where
   right : First
   deriving Encode, Decode, BEq
 
+-- Ambiguous argument names must be rejected at compile time.
+private inductive Repeated where
+  | mk (a : Nat) (a : Nat)
+#check_failure schemaOf Repeated
+private inductive Clash where
+  | mk : Nat → («0» : Nat) → Clash
+#check_failure schemaOf Clash
+
+private structure AtSign where
+  «@» : String
+  deriving Encode, Decode, BEq
+
+private structure Mismatched where
+  text : String
+private instance : Encode Mismatched := ⟨fun x => .str x.text⟩
+private instance : Decode Mismatched := ⟨fun | .str s => .ok ⟨s⟩ | _ => .error "expected a string"⟩
+
+/-- Structure and encoding agree here, but decoding changes the value. -/
+private structure Lossy where
+  text : String
+  deriving Encode
+private instance : Decode Lossy := ⟨fun _ => .ok ⟨"other"⟩⟩
+
+private structure Checked where
+  text : String
+  nonempty : text.isEmpty = false
+private instance : Encode Checked := ⟨fun x => .make (toString ``Checked.mk) #[("text", .str x.text)]⟩
+private instance : Decode Checked := ⟨fun v => do
+  let some fields := v.fields? (toString ``Checked.mk) #["text"] | throw "expected Checked"
+  let text : String ← decode fields[0]!
+  if h : text.isEmpty = false then return ⟨text, h⟩ else throw "empty text"⟩
+
+private structure Broken where
+  text : String
+  deriving Encode
+private instance : Decode Broken := ⟨fun _ => .error "broken decoder"⟩
+
 private def check (ok : Bool) (detail : String) : IO Unit :=
   unless ok do throw (IO.userError detail)
 
@@ -28,17 +67,17 @@ private def lookup [Decode α] [HasSchema α] (db : Store) : Except String (Arra
 def main : IO Unit := IO.FS.withTempDir fun dir => do
   let path := dir / "test.pudding"
   let item : First := ⟨#["shared", "shared"]⟩
-  let db := Store.empty.insert item
+  let db ← IO.ofExcept (Store.empty.insert item)
   check (db.nodeCount == 2) "expected one sequence and one constructor node"
-  check ((db.insert item).nodeCount == 2) "equal objects should reuse all nodes"
-  let db := db.insert (Second.mk item.labels)
+  check ((← IO.ofExcept (db.insert item)).nodeCount == 2) "equal objects should reuse all nodes"
+  let db ← IO.ofExcept (db.insert (Second.mk item.labels))
   check (db.nodeCount == 3) "different constructors should share their arguments"
-  let db := db.insert (Pair.mk item item)
+  let db ← IO.ofExcept (db.insert (Pair.mk item item))
   check (db.nodeCount == 4) "repeated nested objects should be stored once"
   let before := db.nodeCount
-  let db := (db.insert (#[] : Array Nat)).insert (#[] : Array Bool)
+  let db ← IO.ofExcept (do (← db.insert (#[] : Array Nat)).insert (#[] : Array Bool))
   check (db.nodeCount == before + 1) "one empty array"
-  let db := (db.insert (#[true] : Array Bool)).insert (#[7] : Array Nat)
+  let db ← IO.ofExcept (do (← db.insert (#[true] : Array Bool)).insert (#[7] : Array Nat))
   db.save path
   let text ← IO.FS.readFile path
   check (!text.contains "Nat" && !text.contains "Array" && !text.contains "String") "no types on disk"
@@ -69,41 +108,85 @@ def main : IO Unit := IO.FS.withTempDir fun dir => do
       let expected := triples.filter fun u => (!s || u.subject == t.subject) &&
         (!p || u.predicate == t.predicate) && (!o || u.object == t.object)
       check (found.size == expected.size && expected.all found.contains) "triple index"
-  let next := db.insert (First.mk #["shared", "next"])
+  let next ← IO.ofExcept (db.insert (First.mk #["shared", "next"]))
   check (next.nodeCount == db.nodeCount + 2) "partial structural sharing"
   next.save path
   check ((← IO.ofExcept ((← Store.load path).query First)).size == 2) "snapshot replacement"
-  let sample := "PUDDING-DB 2\nT [0,\"@\",\"First.mk\"]\nT [0,\"name\",\"example\"]\n" ++
-    "T [1,\"@\",\"Pair.mk\"]\nT [1,\"left\",[0]]\nT [1,\"right\",[0]]\nR [\"main\",[1]]\nEND 5 1\n"
+  let sample := "PUDDING-DB 3\nT [0,null,\"First.mk\"]\nT [0,\"name\",\"example\"]\n" ++
+    "T [1,null,\"Pair.mk\"]\nT [1,\"left\",[0]]\nT [1,\"right\",[0]]\nT [2,null,[]]\nT [2,0,[1]]\n" ++
+    "R [\"main\",[2]]\nEND 7 1\n"
   IO.FS.writeFile path sample
   let loaded ← Store.load path
-  check (loaded.nodeCount == 2 && (loaded.roots "main").size == 1) "load the documented format"
+  check (loaded.nodeCount == 3 && (loaded.roots "main").size == 1) "load the documented format"
   loaded.save path
   check ((← IO.FS.readFile path) == sample) "save the documented format"
-  for (bad, reason) in [("", "trailer"), ("T [0,[\"@\",\"A\"]]\nEND 1 0\n", "expected a triple"),
+  for (bad, reason) in [("", "trailer"), ("T [0,null]\nEND 1 0\n", "expected a triple"),
+      ("T [0,null,5]\nEND 1 0\n", "invalid constructor head"),
       ("T [0,\"x\",1]\nEND 1 0\n", "argument before constructor"),
-      ("T [0,\"@\",\"A\"]\nT [0,\"x\",[0]]\nEND 2 0\n", "invalid node reference"),
-      ("T [0,\"@\",\"A\"]\nT [1,\"@\",\"A\"]\nEND 2 0\n", "duplicate node"),
-      ("T [0,\"@\",\"A\"]\nT [0,\"y\",1]\nT [0,\"x\",1]\nEND 3 0\n", "unordered"),
-      ("T [0,\"@\",\"[]\"]\nT [0,\"1\",5]\nEND 2 0\n", "sequence positions"),
-      ("T [1,\"@\",\"A\"]\nEND 1 0\n", "unexpected subject"),
+      ("T [0,null,\"A\"]\nT [0,\"x\",[0]]\nEND 2 0\n", "invalid node reference"),
+      ("T [0,null,\"A\"]\nT [1,null,\"A\"]\nEND 2 0\n", "duplicate node"),
+      ("T [0,null,\"A\"]\nT [0,\"y\",1]\nT [0,\"x\",1]\nEND 3 0\n", "unordered"),
+      ("T [0,null,\"A\"]\nT [0,\"x\",1]\nT [0,\"x\",2]\nEND 3 0\n", "duplicate arguments"),
+      ("T [0,null,\"A\"]\nT [0,0,1]\nEND 2 0\n", "expected a named argument"),
+      ("T [0,null,[]]\nT [0,1,5]\nEND 2 0\n", "sequence positions"),
+      ("T [0,null,[]]\nT [0,\"0\",5]\nEND 2 0\n", "sequence positions"),
+      ("T [1,null,\"A\"]\nEND 1 0\n", "unexpected subject"),
       ("R [\"main\",[0]]\nEND 0 1\n", "invalid root reference"),
       ("R [\"main\",1]\nR [\"main\",1]\nEND 0 2\n", "duplicate root"),
-      ("R [\"main\",1]\nT [0,\"@\",\"A\"]\nEND 1 1\n", "triple after roots"),
-      ("T [0,\"@\",\"A\"]\nEND 2 0\n", "trailer"), ("oops\nEND 0 0\n", "unknown record")] do
-    IO.FS.writeFile path ("PUDDING-DB 2\n" ++ bad)
+      ("R [\"main\",1]\nT [0,null,\"A\"]\nEND 1 1\n", "triple after roots"),
+      ("T [0,null,\"A\"]\nEND 2 0\n", "trailer"), ("oops\nEND 0 0\n", "unknown record")] do
+    IO.FS.writeFile path ("PUDDING-DB 3\n" ++ bad)
     let message ← try
       discard <| Store.load path
       pure "accepted"
     catch e => pure (toString e)
     check (message.contains reason) s!"invalid file, expected {reason}: {message}"
-  IO.FS.writeFile path "PUDDING-DB 1\nEND 0 0\n"
-  let message ← try
-    discard <| Store.load path
-    pure "accepted"
-  catch e => pure (toString e)
-  check (message.contains "older typed format") "explain how to handle older files"
-  check ((← IO.FS.readFile path) == "PUDDING-DB 1\nEND 0 0\n") "leave older files unchanged"
+  for version in [1, 2] do
+    let older := s!"PUDDING-DB {version}\nEND 0 0\n"
+    IO.FS.writeFile path older
+    let message ← try
+      discard <| Store.load path
+      pure "accepted"
+    catch e => pure (toString e)
+    check (message.contains "older format") "explain how to handle older files"
+    check ((← IO.FS.readFile path) == older) "leave older files unchanged"
+  -- Names that look like syntax, and values with similar triples, must all stay distinct.
+  let tricky := #[encode (AtSign.mk "hello"), .seq #[.int 5], .ctor "[]" #[("0", .int 5)], .ctor "[]" #[],
+    .seq #[], .ctor "" #[("", .str "")], .ctor "@" #[("@", .str "@")], .str "[]", .str "", .int 0, .str "0",
+    .int (-7), .int (10 ^ 40), .ctor "Bool.true" #[], .str "a\n\"b\\", .seq #[.seq #[]]]
+  let saved ← IO.ofExcept (tricky.foldlM (fun s v => s.insertValue "main" v) Store.empty)
+  saved.save path
+  check ((← Store.load path).roots "main" == tricky) "tricky values survive saving"
+  check ((← IO.ofExcept ((← Store.load path).query AtSign)) == #[⟨"hello"⟩]) "field named @"
+  for v in tricky do
+    check ((Json.parse (toJson v).compress >>= Value.fromJson?).toOption == some v) s!"wire round trip: {repr v}"
+  let ab := #[("a", Value.int 1), ("b", .int 2)]
+  check (Value.make "P" ab.reverse == .ctor "P" ab) "make sorts arguments"
+  for bad in [Value.ctor "P" ab.reverse, .make "P" #[("a", .int 1), ("a", .int 2)],
+      .seq #[.ctor "Q" #[("x", .ctor "P" ab.reverse)]]] do
+    check (!(Store.empty.insertValue "main" bad).isOk) "invalid values are rejected, never changed"
+    let j ← IO.ofExcept History.Journal.start
+    let tx : History.Transaction := { base := j.head, message := "m", changes := #[{ scope := "main", add := #[bad] }] }
+    check (!(j.commit "test" tx).isOk) "commits reject invalid values"
+  check (!(Store.empty.insert (Mismatched.mk "hi")).isOk) "an encoder must match its type"
+  check (!(Store.empty.insert (Lossy.mk "hi")).isOk) "decoding must preserve the value"
+  let good : Checked := ⟨"good", by native_decide⟩
+  let refined ← IO.ofExcept (do
+    (← Store.empty.insert good).insertValue "main" (.make (toString ``Checked.mk) #[("text", .str "")]))
+  check ((← IO.ofExcept (refined.query Checked)).map (·.text) == #["good"]) "objects that fail a proof do not belong to the type"
+  check ((schemaOf Checked).refined && !(schemaOf First).refined) "track proof fields"
+  check (!(Query.plan "select * from T" (Json.mkObj []) [("T", schemaOf Checked)]).isOk) "SQL rejects proof fields"
+  let broken ← IO.ofExcept (Store.empty.insertValue "main" (encode (Broken.mk "x")))
+  check (!(broken.query Broken).isOk) "a broken decoder is still an error"
+  let flags ← IO.ofExcept (Store.empty.insertValue "main" (.make "Flag.mk" #[("on", encode true), ("tag", .str "$x")]))
+  let flag : Schema := { shapes := #[.sum #[("Flag.mk", #[("on", 1), ("tag", 1)])], .any] }
+  for (on, tag, expected) in [(Json.bool true, "$$x", 1), (Json.mkObj [("Bool.true", Json.mkObj [])], "$$x", 1),
+      (Json.bool false, "$$x", 0), (Json.bool true, "$$y", 0), (Json.bool true, "$any", 1)] do
+    let program : Datalog.Program := ⟨#[⟨"flag", "Flag", #[".on", ".tag"]⟩],
+      #[⟨⟨"out", #[toJson "yes"]⟩, #[⟨"flag", #[on, toJson tag]⟩]⟩], "out"⟩
+    let result ← IO.ofExcept (← Datalog.run program [("Flag", flag)] flags.select .execute)
+    let rows ← IO.ofExcept (result.getObjValAs? (Array Json) "rows")
+    check (rows.size == expected) s!"Datalog constants: {on.compress} {tag}"
   -- A stored value can look like a revision without affecting history.
   IO.FS.withTempDir fun site => do
     let fake : History.Revision := ⟨none, none, "x", "fake", #[]⟩
@@ -146,7 +229,7 @@ def main : IO Unit := IO.FS.withTempDir fun dir => do
   check ((← IO.ofExcept (snapshot.query Pudding.Page publicScope)) == #[{ pages[0]! with title := "Example: A & B" }]) "rebuilt site snapshot"
   let native : Pudding.Page := ⟨"native.html", "From Lean", #[.heading 1 #[.text "From Lean"],
     .paragraph #[.text "A & B ", .code "a`b"], .code "lean" "#check Nat\n"]⟩
-  discard <| IO.ofExcept (← w.publish dir ((snapshot.insert native publicScope).insert item) "test" "Add native page")
+  discard <| IO.ofExcept (← w.publish dir (← IO.ofExcept (do (← snapshot.insert native publicScope).insert item)) "test" "Add native page")
   IO.FS.removeFile (dir / "guides" / "start.md")
   IO.FS.removeFile (dir / "site.yml")
   check ((← Pudding.buildSite dir) == 2) "render saved pages without sources"

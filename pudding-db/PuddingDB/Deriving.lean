@@ -16,6 +16,7 @@ private def arguments (info : InductiveVal) (ctor : ConstructorVal) : TermElabM 
       if ← isProp decl.type then
         throwError "{ctor.name} has a proof field. Write its Encode and Decode instances by hand."
       result := result.push (mkIdent (← mkFreshUserName `a), argumentName decl.userName j)
+    checkArgumentNames ctor.name (result.map Prod.snd)
     return result
 
 private def encodeBody (header : Header) (info : InductiveVal) : TermElabM Term := do

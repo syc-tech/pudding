@@ -25,7 +25,7 @@ def Connection.find (c : Connection) (α : Type) [Decode α] (commit : Option St
     (pattern : HasSchema α := by pudding_schema) : IO (Array α) := do
   let response ← queryRequest c "type" (toJson pattern.schema) Json.null .execute commit
   let values : Array Value ← IO.ofExcept (response.getObjValAs? (Array Value) "rows")
-  IO.ofExcept (values.mapM decode)
+  IO.ofExcept (pattern.schema.decodeMatches values)
 
 def Connection.query (c : Connection) (sql : String) (params : Json := Json.mkObj [])
     (mode := Query.Mode.execute) (commit : Option String := none) : IO Json :=

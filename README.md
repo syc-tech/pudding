@@ -15,7 +15,7 @@ structure Article where
 
 def example (path : System.FilePath) : IO (Array Article) := do
   let article : Article := ⟨"Welcome", #["Getting started"]⟩
-  let db := PuddingDB.Store.empty.insert article
+  let db ← IO.ofExcept (PuddingDB.Store.empty.insert article)
   db.save path
   let reopened ← PuddingDB.Store.load path
   IO.ofExcept (reopened.query Article)
@@ -37,33 +37,63 @@ handwritten instances, so that decoding checks the proof again. `Title` in the
 [movie example](docs/MovieExample.lean) shows how. Integers, natural numbers,
 strings and ordinary data types are supported. Floats and indexed types are not.
 
+Each value has one valid form, with argument names in ascending order and no
+repeats. Anything else is rejected, never changed. A constructor with ambiguous
+argument names is a compile-time error. `insert` also checks that the encoded
+value matches its type's structure, and that decoding and encoding it again
+gives the same result. An encoder that fails either check causes an error.
+
+An object that fails a type's proof is not a value of that type, so queries
+leave it out. If a type has no proof fields, failing to decode a matching
+object is an error. The server cannot check Lean proofs, so SQL and Datalog
+reject types with proof fields. Use a type query for those.
+
 Inserted values are roots in a named scope, which is `main` by default. Scopes
 control ownership and access. They are independent of types. The CMS keeps
 pages in `public` and gives each plugin its own scope.
 
+## What is proved
+
+`Matches` in [Correctness.lean](pudding-db/PuddingDB/Correctness.lean) defines
+what it means for a value to have the structure described by a schema. Lean
+proves two facts:
+
+- `accepts_iff_matches`: the function used by every structural query accepts
+  a value exactly when `Matches` holds.
+- `empty_matches_every_sequence`: the empty sequence matches every sequence
+  type.
+
+The proofs use only Lean's standard axioms. They do not cover how a schema is
+computed from a Lean type, the derived or handwritten codecs, hash-consing,
+reachability, files, history, SQL or Datalog. Tests cover parts of these, and
+runtime checks cover some of them. `lake test` builds the proofs.
+
 ## The file
 
-A `.pudding` file is a UTF-8 snapshot. Its first line is `PUDDING-DB 2`.
+A `.pudding` file is a UTF-8 snapshot. Its first line is `PUDDING-DB 3`.
 Each `T` line is a `[subject, predicate, object]` triple:
 
 ```text
-T [0,"@","First.mk"]
+PUDDING-DB 3
+T [0,null,"First.mk"]
 T [0,"name","example"]
-T [1,"@","Pair.mk"]
+T [1,null,"Pair.mk"]
 T [1,"left",[0]]
 T [1,"right",[0]]
-R ["main",[1]]
-END 5 1
+T [2,null,[]]
+T [2,0,[1]]
+R ["main",[2]]
+END 7 1
 ```
 
-The `@` predicate gives the node's constructor, or `[]` for a sequence. Every
-argument has its own triple. An object is a string, an integer, or `[id]` for
-an earlier node. Arguments are sorted by name, and sequence items use their
-positions as predicates. Nodes are hash-consed: each distinct structure is
-stored once, however many objects contain it. Literals are written inside
-triples. `R` lines record the roots in each scope. Loading checks the
-references, ordering, duplicates and the final counts. Saving drops nodes that
-no root can reach.
+A `null` predicate marks a node's head. Its object is a constructor name, or
+`[]` for a sequence. A string predicate is an argument name, and a number is a
+sequence position. These are separate kinds of data, so no name is reserved.
+Every other object is a string, an integer, or `[id]` for an earlier node.
+Nodes are hash-consed: each distinct structure is stored once, however many
+objects contain it. Literals are written inside triples. `R` lines record the
+roots in each scope. Loading checks the references, ordering, duplicates and
+the final counts. Saving drops nodes that no root can reach.
 
 `Store.tripleIndex` builds in-memory SPO, POS and OSP indexes, which cover all
 eight combinations of bound positions. They are never saved. Type, SQL and
@@ -78,8 +108,9 @@ merge semantics, SQL-style queries, Datalog, and execution plans.
 Constructor and argument names are part of the data. Renaming one, or changing
 a field's structure, means older values no longer match the new type. They stay
 in the database, and the query skips them without an error. There is no
-migration system in this prototype. Files in the older `PUDDING-DB 1` format
-are rejected and left unchanged. If one contains only imported pages, move it
+migration system in this prototype. Files in the older
+`PUDDING-DB 1` and `PUDDING-DB 2` formats are rejected and left unchanged.
+If one contains only imported pages, move it
 aside and run `lake exe pudding import`. Plugin data and pages written directly
 to the database are not converted.
 
@@ -106,7 +137,7 @@ Stop the foreground server with Ctrl-C.
 | `index.md.tpl`, `guides/*.md.tpl` | Markdown templates. A page keeps its relative path and gets an `.html` extension. Plain `.md` pages also work. |
 | `site.yml` | Optional YAML mapping. Templates interpolate scalar values such as `{{ site.title }}` during import. |
 | `static/assets/` | Source media. Files under `static/` are copied into the published site, so `static/assets/photo.jpg` is available as `assets/photo.jpg`. |
-| `.pudding/site.pudding` | Optional `PUDDING-DB 2` snapshot used to seed the initial revision. |
+| `.pudding/site.pudding` | Optional `PUDDING-DB 3` snapshot used to seed the initial revision. |
 | `.pudding/history.pudding` | Version history of site pages and namespaced plugin objects. |
 | `dist/` | Gitignored generated HTML and static assets. Each successful build replaces this directory, dropping obsolete outputs. |
 

@@ -47,7 +47,9 @@ SQL and Datalog are alternatives that use the same patterns to choose their
 rows. Bind each name to a Lean type on the client. For example,
 `conn.bindType "List Person" (List Person)` supports
 `select * from List Person`. An unbound name is an error. If no visible
-object matches, the query returns no rows.
+object matches, the query returns no rows. SQL and Datalog reject types with
+proof fields, because only the application can check proofs. `find` leaves out
+objects that fail them.
 
 SELECT supports whole objects, projected field paths, AND comparisons, named
 JSON parameters, and one ascending or descending sort key. Use parameters
@@ -62,9 +64,12 @@ integers or two strings. The planner matches every visible object.
 ## Datalog
 
 Pass a `PuddingDB.Datalog.Program` to `conn.datalog`. Each source names a
-bound alias and selects field paths in tuple order. A string beginning with
-`$` followed by a name represents a variable. Other terms are JSON constants.
-With `Edge` bound to a type with fields `.src` and `.dst`, this program computes reachability:
+bound alias and selects field paths in tuple order. A string that begins
+with one `$`, followed by a name, is a variable. Other terms are constants,
+written as JSON values and compared as database values. For a constant string
+that starts with `$`, double the first one: `"$$x"` means the string `$x`.
+With `Edge` bound to a type with fields `.src` and `.dst`, this program
+computes reachability:
 
 ```json
 {
@@ -103,7 +108,8 @@ Available operations include
 
 Values use JSON strings, integers, booleans and arrays. A constructor is an
 object such as `{"Person.mk": {"id": 1, "name": "Ann"}}`. `aliases` is a list
-of `[name, pattern]` pairs.
+of `[name, pattern]` pairs. A pattern has `shapes` and a `refined` flag, which
+is true if the type has proof fields.
 
 A transaction supplies a base ID, a message, and a list of
 `{scope, add, remove}` changes. Each scope can appear once. `add` and `remove`

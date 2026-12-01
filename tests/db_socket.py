@@ -48,8 +48,9 @@ def check_site(site):
             return [job.result() for job in jobs]
 
     # These are the patterns a Lean client computes from its types.
-    person = dict(shapes=[dict(sum=dict(ctors=[["Person.mk", [["age", 1], ["id", 1], ["name", 2]]]])), "nat", "str"])
-    edge = dict(shapes=[dict(sum=dict(ctors=[["Edge.mk", [["dst", 1], ["src", 1]]]])), "nat"])
+    person = dict(shapes=[dict(sum=dict(ctors=[["Person.mk", [["age", 1], ["id", 1], ["name", 2]]]])), "nat", "str"], refined=False)
+    edge = dict(shapes=[dict(sum=dict(ctors=[["Edge.mk", [["dst", 1], ["src", 1]]]])), "nat"],
+                refined=False)
     aliases = [["Person", person], ["Edge", edge]]
 
     def sql(spec, mode="execute", auth=None, **options):
@@ -102,7 +103,7 @@ def check_site(site):
         assert sorted(p["Person.mk"]["name"] for p in by_type) == ["A", "B", "C"]
         assert request(op="query", token=visitor, language="type", spec=person)["rows"] == []
         # A pattern with a different field type matches nothing.
-        wrong = dict(shapes=person["shapes"][:2] + ["nat"])
+        wrong = dict(shapes=person["shapes"][:2] + ["nat"], refined=False)
         assert request(op="query", token=token, language="type", spec=wrong)["rows"] == []
         assert request(op="commit", token=visitor)["error"] == "forbidden"
 

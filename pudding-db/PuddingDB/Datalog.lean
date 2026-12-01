@@ -9,7 +9,8 @@ structure Source where
   fields : Array String
   deriving FromJson, ToJson
 
-/-- Strings beginning with $ are variables; other JSON values are constants. -/
+/-- Strings beginning with one $ are variables. Other terms are constants. For a constant string that
+begins with $, double the first $. -/
 structure Atom where
   relation : String
   terms : Array Json
@@ -27,7 +28,7 @@ structure Program where
   deriving FromJson, ToJson
 
 private def varName : Json → Option String
-  | .str s => if s.startsWith "$" && s.length > 1 then some s else none
+  | .str s => if s.startsWith "$" && !s.startsWith "$$" && s.length > 1 then some s else none
   | _ => none
 
 private def vars (a : Atom) := a.terms.filterMap varName
@@ -48,6 +49,26 @@ private def joinOrder (body : Array Atom) : Array Atom := Id.run do
     pending := pending.eraseIdx! idx
   return order
 
+private inductive Term where
+  | var (name : String)
+  | const (value : Value)
+
+private def parseTerm (term : Json) : Except String Term :=
+  match varName term, term with
+  | some name, _ => .ok (.var name)
+  | none, .str s => .ok (.const (.str (if s.startsWith "$$" then (s.drop 1).toString else s)))
+  | none, _ => .const <$> Value.fromJson? term
+
+/-- A rule whose constants are values, so that equality does not depend on their JSON spelling. -/
+private structure Compiled where
+  relation : String
+  head : Array Term
+  body : Array (String × Array Term)
+
+private def compileRule (r : Rule) : Except String Compiled := do
+  return ⟨r.head.relation, ← r.head.terms.mapM parseTerm,
+    ← r.body.mapM fun a => do return (a.relation, ← a.terms.mapM parseTerm)⟩
+
 private def compile (p : Program) : Except String (Array Rule) := do
   let mut arities : Std.HashMap String Nat := {}
   for s in p.sources do
@@ -66,17 +87,18 @@ private def compile (p : Program) : Except String (Array Rule) := do
     unless (vars r.head).all bound.contains do throw "Unbound head variable"
     return { r with body := joinOrder r.body }
 
-private abbrev Tuple := Array Json
-private abbrev Binding := Std.HashMap String Json
+private abbrev Tuple := Array Value
+private abbrev Binding := Std.HashMap String Value
 private abbrev Relations := Std.HashMap String (Std.HashSet Tuple)
 
-private def unify (atom : Atom) (tuple : Tuple) (binding : Binding) : Option Binding := do
+private def unify (terms : Array Term) (tuple : Tuple) (binding : Binding) : Option Binding := do
   let mut env := binding
-  for (term, value) in atom.terms.zip tuple do
-    if let some var := varName term then
-      if let some old := env.get? var then guard (old == value)
-      else env := env.insert var value
-    else guard (term == value)
+  for (term, value) in terms.zip tuple do
+    match term with
+    | .const known => guard (known == value)
+    | .var name => match env.get? name with
+      | some old => guard (old == value)
+      | none => env := env.insert name value
   return env
 
 private structure Evaluation where
@@ -84,13 +106,13 @@ private structure Evaluation where
   rounds : Nat
   comparisons : Nat
 
-private def evaluate (p : Program) (rules : Array Rule) (aliases : Aliases) (source : Query.Source) :
+private def evaluate (p : Program) (rules : Array Compiled) (aliases : Aliases) (source : Query.Source) :
     Except String Evaluation := do
   let mut rels : Relations := {}
   for s in p.sources do
     let mut tuples : Std.HashSet Tuple := {}
     for row in source (← resolveType aliases s.type) do
-      tuples := tuples.insert (← s.fields.mapM fun f => toJson <$> field row f)
+      tuples := tuples.insert (← s.fields.mapM (field row))
     rels := rels.insert s.relation tuples
   let mut comparisons := 0
   let mut rounds := 0
@@ -99,24 +121,26 @@ private def evaluate (p : Program) (rules : Array Rule) (aliases : Aliases) (sou
     rounds := rounds + 1
     for r in rules do
       let mut bindings : Array Binding := #[{}]
-      for atom in r.body do
+      for (relation, terms) in r.body do
         let mut next := #[]
-        let tuples := rels.getD atom.relation {}
+        let tuples := rels.getD relation {}
         for env in bindings do
           for tuple in tuples do
             comparisons := comparisons + 1
             if comparisons > 500000 then throw "Datalog join work limit exceeded"
-            if let some b := unify atom tuple env then
+            if let some b := unify terms tuple env then
               next := next.push b
               if next.size > 20000 then throw "Datalog intermediate row limit exceeded"
         bindings := next
-      let mut out := rels.getD r.head.relation {}
+      let mut out := rels.getD r.relation {}
       for env in bindings do
-        let tuple := r.head.terms.map fun term => (varName term >>= env.get?).getD term
+        let tuple ← r.head.mapM fun
+          | .const value => pure value
+          | .var name => (env.get? name).elim (throw "Unbound head variable") pure
         unless out.contains tuple do
           out := out.insert tuple
           changed := true
-      rels := rels.insert r.head.relation out
+      rels := rels.insert r.relation out
     unless changed do break
   return ⟨(rels.getD p.output {}).toArray, rounds, comparisons⟩
 
@@ -126,7 +150,7 @@ def run (p : Program) (aliases : Aliases) (source : Query.Source) (mode : Mode) 
     ("rules", toJson rules), ("output", toJson p.output)]
   if mode == .explain then return .ok (Json.mkObj [("plan", plan)])
   let start ← IO.monoNanosNow
-  let result := evaluate p rules aliases source
+  let result := rules.mapM compileRule >>= fun compiled => evaluate p compiled aliases source
   let elapsed := (← IO.monoNanosNow) - start
   return result.map fun e =>
     if mode == .execute then Json.mkObj [("rows", toJson e.rows)]
