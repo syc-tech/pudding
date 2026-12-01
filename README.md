@@ -157,6 +157,9 @@ Lean proves these facts, using only its standard axioms:
 | `Tree.reads_find?`, `Tree.reads_entries` | Finding a key and listing a tree always succeed. They give the right entries. |
 | `Record.decode_encode` | Decoding an encoded record gives it back exactly, whatever bytes are around it. |
 | `Record.decode_part` | Decoding only the start of a record either fails, so the log reads more, or gives the right record. |
+| `Repo.commit_exact` | If a commit succeeds, its state is exactly the old one with the requested changes (`State.after`), and every change was allowed (`State.Allows`). Reading the commit gives exactly its details. The version it started from still means the same. All of this holds whatever is stored later. |
+| `Repo.reads_members`, `reads_hasMember`, `reads_pointer`, `reads_pointers`, `reads_objects` | Reading a version always succeeds. It gives exactly its members, pointers, layouts and objects. |
+| `Repo.HoldsState.same_hash` | Versions with the same members and pointers have the same state hash, in any database and after any changes. |
 | `Graph.mem_ofList` | Building a graph neither loses nor adds triples. |
 | `Graph.mem_find` | A lookup returns exactly the triples that fit its pattern. |
 | `Stored.mem_lookup` | Each question the solver asks returns exactly the stored facts that fit. |
@@ -165,11 +168,11 @@ Lean proves these facts, using only its standard axioms:
 The Datalog search does not need to be trusted. Each fact is checked before it
 is added, and a final check confirms that none are missing.
 
-The code for values and hash trees is written once, over a small set of
-operations in `Store.lean`. The database runs it on the log, and the theorems
+The code for values, hash trees, versions and commits is written once, over a
+small set of operations in `Store.lean`. The database runs it on the log, and the theorems
 run the same code on `Model.lean`, a pure model of the log. They hold for any
 record sizes and any suggestions from the index. The theorems about reading
-start from a value or tree that was stored correctly. The theorems about
+start from a value, tree or version that was stored correctly. The theorems about
 writing say what is true *if* a write succeeds. A write can fail, for example
 if two different nodes have the same hash.
 
@@ -182,11 +185,20 @@ These parts are tested, but not proved:
 
 - that the log behaves like the model, including its file access, caches,
   index, use of fallbacks and crash recovery
-- commits, pointers and conflict checks, which use the proved trees and values
+- publishing a commit, which makes it the current version
+- conflict checks, which choose the changes that a commit is asked to make
+- listing a version's scopes, and finding an older version
 - loading a view's objects and triples from the file
 - turning Lean types into patterns, and encoding and decoding values
 - turning Datalog into lookups, and SQL
 - whether the Datalog search always finishes
+
+The proofs about storing and reading never assume that different things have
+different hashes. When a commit removes a value, or moves or deletes a pointer,
+it also checks that it found the right object or name, not only one with the
+same hash. If two hashes were ever equal, the commit would fail instead of
+changing the wrong thing. Tests check this by pretending that some hashes are
+equal.
 
 Equal values have equal hashes. The reverse cannot be proved, because it
 assumes that SHA-256 has no collisions. Writes compare the contents whenever a

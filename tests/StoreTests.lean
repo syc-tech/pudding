@@ -258,6 +258,112 @@ private def models (dir : System.FilePath) : IO Unit := do
   -- Changing how anything is hashed would break every existing database. This was computed separately, in Python.
   check ((object 1 "one").hash == 88213563915790987644188662472630917392673637297605152317963638832546704476381) s!"a value's hash has changed: {(object 1 "one").hash}"
 
+/-- Make commits, and read everything back after each one. The results should not depend on the store. -/
+private def commitRun [Monad m] (store : Store m) (steps : Nat) : m (List String × List Hash) := do
+  let mut errors := []
+  let mut hashes := []
+  let mut rng := 11
+  let mut head : Option Commit := none
+  let mut live : List Value := []
+  let mut names : List (String × Target) := []
+  let mut first : Option (Commit × List Value) := none
+  for step in [0:steps] do
+    let mut remove := []
+    let mut add := []
+    for v in live do
+      rng := (rng * 6364136223846793005 + 1442695040888963407) % 2 ^ 64
+      if rng / 2 ^ 33 % 3 == 0 then remove := v :: remove
+    for _ in [0:6] do
+      rng := (rng * 6364136223846793005 + 1442695040888963407) % 2 ^ 64
+      let v := Value.ctor "P" #[("n", .int (rng / 2 ^ 33 % 60))]
+      unless live.contains v || add.contains v do add := v :: add
+    let mut moves := []
+    for (name, _) in names do
+      rng := (rng * 6364136223846793005 + 1442695040888963407) % 2 ^ 64
+      if rng / 2 ^ 33 % 4 == 0 then moves := ⟨"b", name, none⟩ :: moves
+    let target : Target := ⟨.int step, if step % 2 == 0 then none else some (.str s!"-- layout {step}")⟩
+    let name := s!"a pointer with a long name, number {step}"
+    moves := ⟨"b", name, some target⟩ :: moves
+    live := live.filter (!remove.contains ·) ++ add
+    names := (name, target) :: names.filter fun (n, _) => !moves.any (·.name == n)
+    let previous := head.map (·.link)
+    let made ← makeCommit store head "author" s!"step {step}" [⟨"a", add.toArray, remove.toArray⟩] moves previous
+    let commit ← readCommit store made.link
+    unless commit.hash == made.hash && commit.previous == previous && commit.base == previous &&
+        commit.author == "author" && commit.message == s!"step {step}" do errors := "commit details" :: errors
+    hashes := commit.state.hash :: commit.hash :: hashes
+    unless sameSet (← readMembers store commit.state "a").toArray live.toArray do errors := "members" :: errors
+    let read ← readPointers store commit.state "b"
+    unless read.length == names.length && names.all read.contains do errors := "pointers" :: errors
+    for (n, t) in names do
+      unless (← readPointer store commit.state "b" n) == some t do errors := "one pointer" :: errors
+    for move in moves do
+      unless (← readPointer store commit.state "b" move.name) == move.target do errors := "moved pointer" :: errors
+    for v in live do unless ← hasMember store commit.state "a" v.hash do errors := "has member" :: errors
+    for v in remove do if ← hasMember store commit.state "a" v.hash then errors := "removed member" :: errors
+    let objects := (← readObjects store commit.state "b").map Stored.hash
+    unless objects.length == names.length && names.all fun (_, t) => objects.contains t.value.hash do
+      errors := "objects" :: errors
+    head := some commit
+    if first.isNone then first := some (commit, live)
+  if let some (commit, values) := first then
+    unless sameSet (← readMembers store commit.state "a").toArray values.toArray do
+      errors := "an old version changed" :: errors
+  return (errors, hashes)
+
+private def commits (dir : System.FilePath) : IO Unit := do
+  let (errors, expected) ← commitRun (← Log.open (dir / "commits.pudding") (writable := true)).store 6
+  check (errors.isEmpty && expected.length == 12) s!"commits in the log: {errors}"
+  let exact := fun (s : Model) (h : Hash) =>
+    (List.range s.size).find? fun i => (s.objects i).any fun o => o.hash == h
+  let ((errors, found), _) ← IO.ofExcept <|
+    ((commitRun (Model.store ⟨fun s _ => s.size % 3, exact⟩) 6) ⟨fun _ => none, 5⟩).mapError IO.userError
+  check (errors.isEmpty && found == expected) s!"the model and the log make the same commits: {errors}"
+
+/-- Pretend that some different things have equal hashes. Nothing may be changed by mistake. -/
+private def collisions (dir : System.FilePath) : IO Unit := do
+  let log ← Log.open (dir / "collisions.pudding") (writable := true)
+  let same : List Atom := [⟨.str, "a"⟩, ⟨.str, "b"⟩, ⟨.pointer, "a"⟩, ⟨.pointer, "b"⟩]
+  let pretend := fun (a : Atom) (h : Hash) => if same.contains a then (if a.kind == .str then 1 else 2) else h
+  let store : Store IO := { log.store with
+    hash := fun link => do
+      let h ← log.hash link
+      return match ← log.atom? link with
+        | some a => pretend a h
+        | none => h
+    putAtom := fun a => do
+      let stored ← log.putAtom a
+      return { stored with hash := pretend a stored.hash } }
+  let fails := fun (act : IO (Option Stored)) (reason what : String) => do
+    let message ← failure act
+    check ((message.splitOn reason).length > 1) s!"{what}: {message}"
+  let root ← applyChange store ⟨"s", #[.str "a"], #[]⟩ none
+  fails (applyChange store ⟨"s", #[], #[.str "b"]⟩ root) "same hash" "removing one value must not remove another"
+  fails (applyChange store ⟨"s", #[.str "b"], #[]⟩ root) "already in scope" "adding one value must not replace another"
+  fails (applyChange store ⟨"s", #[.str "a", .str "b"], #[]⟩ none) "repeated" "adding both at once"
+  check (← applyChange store ⟨"s", #[], #[.str "a"]⟩ root).isNone "the right value can still be removed"
+  let target : Target := ⟨.int 1, none⟩
+  let root ← applyMoves store [⟨"s", "a", some target⟩] none
+  fails (applyMoves store [⟨"s", "b", some target⟩] root) "same hash" "moving one pointer must not move another"
+  fails (applyMoves store [⟨"s", "b", none⟩] root) "same hash" "deleting one pointer must not delete another"
+  fails (applyMoves store [⟨"s", "a", some target⟩, ⟨"s", "b", some target⟩] none) "repeated" "moving both at once"
+  check (← applyMoves store [⟨"s", "a", none⟩] root).isNone "the right pointer can still be deleted"
+  -- Give "b" the real hash of "a". Looking up "a" must not find "b".
+  let disguise := fun (a : Atom) (h : Hash) => if a == ⟨.pointer, "b"⟩ then atomHash ⟨.pointer, "a"⟩ else h
+  let store : Store IO := { log.store with
+    hash := fun link => do
+      let h ← log.hash link
+      return match ← log.atom? link with
+        | some a => disguise a h
+        | none => h
+    putAtom := fun a => do
+      let stored ← log.putAtom a
+      return { stored with hash := disguise a stored.hash } }
+  let some root ← applyMoves store [⟨"s", "b", some target⟩] none | throw (IO.userError "missing tree")
+  let state ← putFields store [(⟨.pointers, "s"⟩, root)]
+  check (← readPointer store state "s" "a").isNone "looking up one pointer must not find another"
+  check ((← readPointers store state "s") == [("b", target)]) "the pointer is listed under its own name"
+
 private def copy (source target : System.FilePath) : IO Unit := do
   IO.FS.writeBinFile target (← IO.FS.readBinFile source)
 
@@ -368,6 +474,8 @@ def main : IO Unit := IO.FS.withTempDir fun dir => do
   sharing dir
   views dir
   models dir
+  commits dir
+  collisions dir
   crashes dir
   readers dir
   IO.println "All storage checks passed."

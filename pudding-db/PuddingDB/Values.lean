@@ -384,6 +384,27 @@ theorem reads_getValue {s : Model} {layout : Layout} (good : s.Good) {link : Lin
       simp only [assemble?_perm edges canonical (orderPerm.map _)]
       exact .pure rfl
 
+theorem meets_olderNode {s : Model} {layout : Layout} {older : Option Link} :
+    Meets (olderNode (store layout) older) s fun _ t => t = s := by
+  unfold olderNode
+  split
+  · refine .bind meets_atom? fun a t _ _ same => ?_
+    subst same
+    split
+    · exact .pure fun _ => rfl
+    · exact .bind meets_node fun _ _ _ _ same => .pure fun _ => same
+  · exact .pure fun _ => rfl
+
+/-- A link holds only one value, so equal links mean equal values. -/
+theorem Holds.unique {s : Model} (good : s.Good) {link : Link} {v w : Value} (hv : s.Holds link v)
+    (hw : s.Holds link w) (cv : v.canonical = true) (cw : w.canonical = true) : v = w := by
+  let layout : Layout := ⟨fun _ _ => 0, fun _ _ => none⟩
+  obtain ⟨_, first, rfl⟩ := reads_getValue (layout := layout) good hv cv
+  obtain ⟨_, second, rfl⟩ := reads_getValue (layout := layout) good hw cw
+  rw [first] at second
+  cases second
+  rfl
+
 /-- Storing a value gives its own hash, and a link that holds it. -/
 theorem meets_putValue {s : Model} {layout : Layout} (value : Value) (older : Option Link) :
     Meets (putValue (store layout) value older) s fun r t =>
@@ -395,15 +416,7 @@ theorem meets_putValue {s : Model} {layout : Layout} (value : Value) (older : Op
     exact ⟨h.1, h.2.1, .literal none h.2.2⟩
   · rename_i args edges
     -- Whatever is suggested as an older version, looking at it changes nothing.
-    refine .bind (mid := fun _ t => t = s) ?_ fun base t _ _ same => ?_
-    · unfold olderNode
-      split
-      · refine .bind meets_atom? fun a t _ _ same => ?_
-        subst same
-        split
-        · exact .pure fun _ => rfl
-        · exact .bind meets_node fun _ _ _ _ same => .pure fun _ => same
-      · exact .pure fun _ => rfl
+    refine .bind meets_olderNode fun base t _ _ same => ?_
     subst same
     refine .bind meets_putAtom fun edge t1 _ _ hedge => ?_
     refine .bind meets_putAtom fun head t2 _ le2 hhead => ?_

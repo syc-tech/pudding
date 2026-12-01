@@ -235,6 +235,18 @@ theorem Meets.mapM {s : Model} {f : α → Run β} {post : α → β → Model �
     · exact mono _ _ _ _ le' hy
     · exact all p hp
 
+/-- Check each item of a list, without changing anything. -/
+theorem Meets.forM {s : Model} {f : α → Run PUnit} {post : α → Prop} {xs : List α}
+    (h : ∀ x ∈ xs, Meets (f x) s fun _ t => t = s ∧ post x) :
+    Meets (xs.forM f) s fun _ t => t = s ∧ ∀ x ∈ xs, post x := by
+  induction xs with
+  | nil => exact .pure fun _ => ⟨rfl, by simp⟩
+  | cons x xs ih =>
+    change Meets (f x >>= fun _ => xs.forM f) s _
+    refine .bind (h x (by simp)) fun _ t _ _ hx => ?_
+    obtain ⟨rfl, hx⟩ := hx
+    exact (ih fun y hy => h y (by simp [hy])).weaken fun _ u _ _ hu => ⟨hu.1, by simpa [hx] using hu.2⟩
+
 /-- Reordering a mapped list is the same as mapping a reordered one. -/
 theorem perm_map {f : α → β} {xs : List α} {ys zs : List β} (perm : ys.Perm zs) (eq : zs = xs.map f) :
     ∃ order : List α, order.Perm xs ∧ ys = order.map f := by
@@ -277,6 +289,16 @@ theorem reads_stored {s : Model} {layout : Layout} {x : Stored} (h : s.Valid x) 
   refine .bind (mid := (· = x.hash)) ⟨x.hash, ?_, rfl⟩ fun a ha => .pure (by simp [ha])
   unfold Valid at h
   simp [store, h]
+
+theorem meets_stored {s : Model} {layout : Layout} {link : Link} :
+    Meets ((store layout).stored link) s fun r t => t = s ∧ r.link = link ∧ s.Valid r := by
+  refine .bind (mid := fun h t => t = s ∧ s.hash? link = some h) ?_ fun h t _ _ hh => .pure fun _ => ?_
+  · intro good a t eq
+    simp only [store] at eq
+    split at eq <;> cases eq
+    rename_i found
+    exact ⟨good, .refl _, rfl, found⟩
+  · exact ⟨hh.1, rfl, hh.2⟩
 
 /-- Reading never changes anything, even if it fails. -/
 theorem meets_atom? {s : Model} {layout : Layout} {link : Link} :
