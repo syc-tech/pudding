@@ -96,7 +96,7 @@ private def compileTerm (names : List String) (term : Json) : Compile Fixpoint.T
   match ← parseTerm term with
   | .var name => return .var (names.idxOf name)
   | .const value =>
-    let h := View.hashOf value
+    let h := value.hash
     modify fun s => { s with constants := s.constants.insert h value }
     return .const h
 

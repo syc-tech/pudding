@@ -1,5 +1,5 @@
 import PuddingDB.File
-import PuddingDB.Merkle
+import PuddingDB.Store
 import PuddingDB.Fallback
 import Std.Data.HashMap
 
@@ -11,21 +11,12 @@ updated one copy at a time. Nodes follow, and nothing before the committed lengt
 namespace PuddingDB.Log
 open Merkle
 
-/-- How a triple refers to an edge or child on disk. Short atoms are written in place. -/
-inductive Link where
-  | at (offset : Nat)
-  | atom (atom : Atom)
-  deriving DecidableEq, Hashable, Inhabited, Repr
-
-abbrev Edge := Link × Link
-
 inductive Record where
   | atom (atom : Atom)
   | full (hash : Hash) (edges : List Edge)
   | fallback (hash : Hash) (depth older : Nat) (delta : Fallback.Delta Edge)
   deriving Inhabited
 
-def maxInline := 24
 def maxDepth := 16
 
 /-! ### Encoding -/
@@ -294,12 +285,6 @@ def Log.hash (log : Log) (link : Link) : IO Hash := do
 
 /-! ### Writing -/
 
-/-- An identity, and where it is stored. -/
-structure Stored where
-  link : Link
-  hash : Hash
-  deriving Inhabited
-
 def Log.stored (log : Log) (link : Link) : IO Stored := do return ⟨link, ← log.hash link⟩
 
 private def Log.locate (log : Log) (h : Hash) : IO (Option Nat) := do
@@ -333,9 +318,7 @@ def Log.putAtom (log : Log) (a : Atom) : IO Stored := do
 
 /-- Store a node once. `older` may suggest a node to fall back to, which never affects the hash. -/
 def Log.putNode (log : Log) (edges : List (Stored × Stored)) (older : Option Nat := none) : IO Stored := do
-  let sorted := edges.mergeSort fun a b => pairLe (a.1.hash, a.2.hash) (b.1.hash, b.2.hash)
-  let h := nodeHash (sorted.map fun (e, c) => (e.hash, c.hash))
-  let links := sorted.map fun (e, c) => (e.link, c.link)
+  let (h, links) := nodeOf edges
   if let some offset ← log.locate h then
     if (← log.atom? (.at offset)).isSome || (← log.node offset).edges != links then
       corrupt "two different values have the same hash"
@@ -353,6 +336,15 @@ def Log.putNode (log : Log) (edges : List (Stored × Stored)) (older : Option Na
           if short.size < full.size then short else full
     | _, _ => full
   return ⟨.at offset, h⟩
+
+/-- The log, as the code for values and hash trees uses it. Proofs use `Model.store` instead. -/
+def Log.store (log : Log) : Store IO where
+  fail message := throw (IO.userError message)
+  atom? := log.atom?
+  node offset := return (← log.node offset).edges
+  hash := log.hash
+  putAtom := log.putAtom
+  putNode edges older := log.putNode edges older
 
 /-- Discard everything added since the last commit. -/
 def Log.rollback (log : Log) : IO Unit := do

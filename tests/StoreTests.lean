@@ -179,7 +179,7 @@ private def views (dir : System.FilePath) : IO Unit := do
   let same := fun (read expected : View) =>
     let sort := fun (hs : Array Hash) => hs.qsort (· < ·)
     sort (read.objects.map (·.1)) == sort (expected.objects.map (·.1)) &&
-    expected.objects.all (fun (h, v) => read.values.get? h == some v && View.hashOf v == h) &&
+    expected.objects.all (fun (h, v) => read.values.get? h == some v && v.hash == h) &&
     read.triples.length == expected.triples.length &&
     (Std.HashSet.ofList read.triples).size == read.triples.length &&
     expected.triples.all (Std.HashSet.ofList read.triples).contains
@@ -190,7 +190,7 @@ private def views (dir : System.FilePath) : IO Unit := do
   check ((← View.load reader c fun _ => false).objects.isEmpty) "view no scopes"
   let hidden := #[secret, .str "secret", layout, .str "only a layout", object 1 "old", .str "old"]
   for value in hidden do
-    let h := View.hashOf value
+    let h := value.hash
     check (!seen.values.contains h && (seen.graph.get.find { parent := h }).isEmpty &&
       (seen.graph.get.find { child := h }).isEmpty) "no lookup reaches a hidden object, a layout or an older version"
   for t in seen.triples do
@@ -200,6 +200,63 @@ private def views (dir : System.FilePath) : IO Unit := do
       let found := seen.graph.get.find p
       let expected := seen.triples.filter p.fits
       check (found.length == expected.length && expected.all found.contains) "every combination of known parts"
+
+/-- Random tree edits, with everything that the theorems say about them checked after each one. -/
+private def treeEdits [Monad m] (store : Store m) (seed steps : Nat) : m (List String × Option Hash) := do
+  let mut errors := []
+  let mut rng := seed
+  let mut root : Option Stored := none
+  let mut model : List Tree.Entry := []
+  let edge ← store.putAtom Tree.memberAtom
+  for step in [0:steps] do
+    let mut add := []
+    let mut remove := []
+    let growing := (step / 4) % 2 == 0
+    for e in model do
+      rng := (rng * 6364136223846793005 + 1442695040888963407) % 2 ^ 64
+      if rng / 2 ^ 33 % 10 < (if growing then 1 else 6) then remove := e.key :: remove
+    for _ in [0:if growing then 12 else 1] do
+      rng := (rng * 6364136223846793005 + 1442695040888963407) % 2 ^ 64
+      let value := Value.ctor "P" #[("n", .int (rng / 2 ^ 33 % 90)), ("s", .seq #[.str "a string that gets its own record", .int (-3)])]
+      let child ← putValue store value
+      let again ← getValue store child.link
+      unless again == value && child.hash == value.hash do errors := "a value was not read back exactly" :: errors
+      unless add.any fun (e : Tree.Entry) => e.child.hash == child.hash do add := ⟨edge, child⟩ :: add
+    root ← Tree.update store root remove add
+    model := Tree.edited remove add model
+    unless root.map Stored.hash == Tree.rootHash Tree.levels (model.map Tree.Entry.pair) do
+      errors := s!"step {step}: the wrong root hash" :: errors
+    let sorted := fun (es : List Tree.Entry) => (es.map Tree.Entry.key).mergeSort
+    unless sorted (← Tree.entries store root) == sorted model do errors := "wrong entries" :: errors
+    for e in model do
+      unless ((← Tree.find? store root e.key).map Tree.Entry.key) == some e.key do errors := "a missing entry" :: errors
+    for key in remove do
+      unless (← Tree.find? store root key).isSome == model.any (·.key == key) do errors := "a removed entry" :: errors
+  return (errors, root.map Stored.hash)
+
+/-- The theorems are about the model, so show that it really runs, and that the log agrees with it. -/
+private def models (dir : System.FilePath) : IO Unit := do
+  let log ← Log.open (dir / "models.pudding") (writable := true)
+  let (errors, expected) ← treeEdits log.store 7 24
+  check (errors.isEmpty && expected.isSome) s!"trees in the log: {errors}"
+  let exact := fun (s : Model) (h : Hash) =>
+    (List.range s.size).find? fun i => (s.objects i).any fun o => o.hash == h
+  let plain : Model.Layout := { space := fun _ _ => 0, locate := exact }
+  let layouts : List (String × Model.Layout) := [
+    ("no gaps", plain),
+    ("uneven gaps", { space := fun s _ => s.size % 3, locate := exact }),
+    ("an index that misses everything", { space := fun _ _ => 0, locate := fun _ _ => none }),
+    ("an index that is always wrong", { space := fun _ _ => 1, locate := fun _ h => some (h % 50) })]
+  for (name, layout) in layouts do
+    -- Without a working index, copies of a node can differ in their links. That must fail, not give a wrong answer.
+    match (treeEdits (Model.store layout) 7 (if name.startsWith "an index" then 1 else 8)) ⟨fun _ => none, 5⟩ with
+    | .ok ((errors, root), _) => check (errors.isEmpty && root.isSome) s!"trees in a model with {name}: {errors}"
+    | .error e => throw (IO.userError s!"a model with {name} failed: {e}")
+  let ((_, short), _) ← IO.ofExcept <| ((treeEdits (Model.store plain) 7 8) ⟨fun _ => none, 0⟩).mapError IO.userError
+  let (_, fromLog) ← treeEdits (← Log.open (dir / "models2.pudding") (writable := true)).store 7 8
+  check (short == fromLog) "the model and the log give the same root"
+  -- Changing how anything is hashed would break every existing database. This was computed separately, in Python.
+  check ((object 1 "one").hash == 88213563915790987644188662472630917392673637297605152317963638832546704476381) s!"a value's hash has changed: {(object 1 "one").hash}"
 
 private def copy (source target : System.FilePath) : IO Unit := do
   IO.FS.writeBinFile target (← IO.FS.readBinFile source)
@@ -310,6 +367,7 @@ def main : IO Unit := IO.FS.withTempDir fun dir => do
   randomEdits dir
   sharing dir
   views dir
+  models dir
   crashes dir
   readers dir
   IO.println "All storage checks passed."

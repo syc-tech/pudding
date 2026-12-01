@@ -31,24 +31,15 @@ private def Builder.view (b : Builder) : View :=
   { objects := b.objects, values := b.values, triples := b.triples }
 
 /-- The definition of a view: visit each value, computing every hash. -/
-private partial def visit (value : Value) : StateM Builder Hash := do
-  let node := fun (head : Atom) (args : List (Atom × Value)) => do
-    let mut pairs := [(atomHash ⟨.head, ""⟩, atomHash head)]
-    for (edge, arg) in args do pairs := (atomHash edge, ← visit arg) :: pairs
-    return (nodeHash pairs, pairs)
-  let (h, pairs) ← match value with
-    | .str s => pure (atomHash ⟨.str, s⟩, [])
-    | .int n => pure (atomHash ⟨.int, toString n⟩, [])
-    | .seq items => node ⟨.seq, ""⟩ (items.toList.zipIdx.map fun (x, i) => (⟨.item, toString i⟩, x))
-    | .ctor name args => node ⟨.ctor, name⟩ (args.toList.map fun (k, x) => (⟨.arg, k⟩, x))
-  modify (·.add h value pairs)
-  return h
+private partial def visit (value : Value) : StateM Builder Unit := do
+  let edges := value.edges?.getD []
+  for (_, arg) in edges do visit arg
+  let pairs := if value.edges?.isNone then [] else
+    (atomHash headEdge, atomHash value.head) :: edges.map fun (name, arg) => (atomHash name, arg.hash)
+  modify (·.add value.hash value pairs)
 
 def ofValues (values : Array Value) : View :=
-  (((values.forM fun v => discard (visit v)) : StateM Builder Unit).run {}).2.view
-
-/-- A value's identity, whether or not it is stored. -/
-def hashOf (value : Value) : Hash := ((visit value).run {}).1
+  (((values.forM visit) : StateM Builder Unit).run {}).2.view
 
 /-- Read stored triples, using their stored hashes. -/
 private partial def read (log : Log) (stored : Stored) : StateT Builder IO Value := do
@@ -56,16 +47,16 @@ private partial def read (log : Log) (stored : Stored) : StateT Builder IO Value
   let mut pairs := []
   let value ← match ← log.atom? stored.link, stored.link with
     | none, .at offset => do
-      let mut head := none
+      let (head, edges) ← (readEdges log.store offset : IO _)
+      pairs := [(← log.atomHash headEdge, ← log.atomHash head)]
       let mut args := []
-      for (edge, child) in (← log.node offset).edges do
-        let some atom ← log.atom? edge | throw (IO.userError "damaged database: invalid edge")
+      for (name, child) in edges do
         let child ← log.stored child
-        pairs := (← log.atomHash atom, child.hash) :: pairs
-        if atom.kind == .head then head := ← log.atom? child.link
-        else args := (atom, ← read log child) :: args
-      Repo.assemble head args
-    | _, _ => Repo.getValue log stored.link
+        pairs := (← log.atomHash name, child.hash) :: pairs
+        args := (name, ← read log child) :: args
+      let some value := assemble? head args | throw (IO.userError "damaged database: invalid value")
+      pure value
+    | _, _ => (getValue log.store stored.link : IO _)
   modify (·.add stored.hash value pairs)
   return value
 

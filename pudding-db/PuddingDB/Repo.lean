@@ -1,5 +1,6 @@
+import PuddingDB.Log
 import PuddingDB.Tree
-import PuddingDB.Value
+import PuddingDB.Values
 
 /-! Versioned values, stored as content-addressed triples.
 
@@ -11,62 +12,6 @@ namespace PuddingDB.Repo
 open Merkle Log
 
 private def fail (message : String) : IO α := throw (IO.userError message)
-
-/-! ### Values -/
-
-/-- Store a value once. `older` suggests what it replaces, so that it and its arguments can fall back. -/
-partial def putValue (log : Log) (value : Value) (older : Option Link := none) : IO Stored := do
-  match value with
-  | .str s => log.putAtom ⟨.str, s⟩
-  | .int n => log.putAtom ⟨.int, toString n⟩
-  | .seq items =>
-    let edges ← items.toList.zipIdx.mapM fun (item, i) => return (Atom.mk .item (toString i), item)
-    node ⟨.seq, ""⟩ edges
-  | .ctor name args => node ⟨.ctor, name⟩ (args.toList.map fun (key, arg) => (Atom.mk .arg key, arg))
-where
-  node (head : Atom) (args : List (Atom × Value)) : IO Stored := do
-    let base ← match older with
-      | some (.at offset) =>
-        if (← log.atom? (.at offset)).isSome then pure none
-        else pure (some (offset, Std.HashMap.ofList (← log.node offset).edges))
-      | _ => pure none
-    let mut edges := [(← log.putAtom ⟨.head, ""⟩, ← log.putAtom head)]
-    for (key, arg) in args do
-      let edge ← log.putAtom key
-      edges := (edge, ← putValue log arg (base.bind fun (_, old) => old[edge.link]?)) :: edges
-    log.putNode edges (base.map Prod.fst)
-
-/-- Rebuild a value from its constructor and its other edges, which can be in any order. -/
-def assemble (head : Option Atom) (edges : List (Atom × Value)) : IO Value := do
-  match head with
-  | some ⟨.ctor, name⟩ =>
-    let value := Value.make name (edges.map fun (edge, arg) => (edge.text, arg)).toArray
-    unless edges.all (·.1.kind == .arg) && value.canonical do fail "damaged database: invalid arguments"
-    return value
-  | some ⟨.seq, _⟩ =>
-    let items ← edges.mapM fun (edge, item) => do
-      let (.item, some i) := (edge.kind, edge.text.toNat?) | fail "damaged database: invalid position"
-      return (i, item)
-    let sorted := items.toArray.qsort fun a b => a.1 < b.1
-    unless sorted.map Prod.fst == Array.range sorted.size do fail "damaged database: invalid sequence"
-    return .seq (sorted.map Prod.snd)
-  | _ => fail "damaged database: a value has no constructor"
-
-partial def getValue (log : Log) (link : Link) : IO Value := do
-  match ← log.atom? link, link with
-  | some ⟨.str, s⟩, _ => return .str s
-  | some ⟨.int, s⟩, _ => match s.toInt? with
-    | some n => return .int n
-    | none => fail "damaged database: invalid integer"
-  | none, .at offset =>
-    let mut head := none
-    let mut args := []
-    for (edge, child) in (← log.node offset).edges do
-      let some atom ← log.atom? edge | fail "damaged database: invalid edge"
-      if atom.kind == .head then head := ← log.atom? child
-      else args := (atom, ← getValue log child) :: args
-    assemble head args
-  | _, _ => fail "damaged database: not a value"
 
 /-! ### Changes -/
 
@@ -141,33 +86,33 @@ def scopes (log : Log) (commit : Commit) : IO (Array String) := do
 /-- The members of a scope, in no particular order. -/
 def members (log : Log) (commit : Commit) (scope : String) : IO (Array Value) := do
   let root ← root? log (some commit.state) ⟨.members, scope⟩
-  (← Tree.entries log root).mapM fun e => getValue log e.child.link
+  (← Tree.entries log.store root).toArray.mapM fun e => getValue log.store e.child.link
 
 def contains (log : Log) (commit : Commit) (scope : String) (value : Hash) : IO Bool := do
-  return (← Tree.find? log (← root? log (some commit.state) ⟨.members, scope⟩) value).isSome
+  return (← Tree.find? log.store (← root? log (some commit.state) ⟨.members, scope⟩) value).isSome
 
 private def getTarget (log : Log) (link : Link) : IO Target := do
   let edges ← edgesOf log link
   let some value := child? edges (info "target") | fail "damaged database: invalid pointer"
-  return ⟨← getValue log value, ← (child? edges (info "layout")).mapM (getValue log)⟩
+  return ⟨← getValue log.store value, ← (child? edges (info "layout")).mapM (getValue log.store)⟩
 
 /-- Read one pointer. This reads only the path to it, however many pointers there are. -/
 def pointer? (log : Log) (commit : Commit) (scope name : String) : IO (Option Target) := do
   let root ← root? log (some commit.state) ⟨.pointers, scope⟩
-  (← Tree.find? log root (atomHash ⟨.pointer, name⟩)).mapM fun e => getTarget log e.child.link
+  (← Tree.find? log.store root (atomHash ⟨.pointer, name⟩)).mapM fun e => getTarget log e.child.link
 
 /-- Every pointer in a scope, in name order. -/
 def pointers (log : Log) (commit : Commit) (scope : String) : IO (Array (String × Target)) := do
   let root ← root? log (some commit.state) ⟨.pointers, scope⟩
-  let result ← (← Tree.entries log root).mapM fun e => do
+  let result ← (← Tree.entries log.store root).toArray.mapM fun e => do
     let some ⟨.pointer, name⟩ ← log.atom? e.edge.link | fail "damaged database: invalid pointer"
     return (name, ← getTarget log e.child.link)
   return result.qsort fun a b => a.1 < b.1
 
 /-- The stored objects that make up a scope: its members and pointer targets, but not layouts. -/
 def scopeObjects (log : Log) (commit : Commit) (scope : String) : IO (Array Stored) := do
-  let members ← Tree.entries log (← root? log (some commit.state) ⟨.members, scope⟩)
-  let pointers ← Tree.entries log (← root? log (some commit.state) ⟨.pointers, scope⟩)
+  let members := (← Tree.entries log.store (← root? log (some commit.state) ⟨.members, scope⟩)).toArray
+  let pointers := (← Tree.entries log.store (← root? log (some commit.state) ⟨.pointers, scope⟩)).toArray
   let targets ← pointers.mapM fun e => do
     let some value := child? (← edgesOf log e.child.link) (info "target") | fail "damaged database: invalid pointer"
     log.stored value
@@ -176,7 +121,7 @@ def scopeObjects (log : Log) (commit : Commit) (scope : String) : IO (Array Stor
 /-- The hash of the object a pointer refers to, without its layout. -/
 def targetHash? (log : Log) (commit : Commit) (scope name : String) : IO (Option Hash) := do
   let root ← root? log (some commit.state) ⟨.pointers, scope⟩
-  let some entry ← Tree.find? log root (atomHash ⟨.pointer, name⟩) | return none
+  let some entry ← Tree.find? log.store root (atomHash ⟨.pointer, name⟩) | return none
   (child? (← edgesOf log entry.child.link) (info "target")).mapM log.hash
 
 /-- For each new object, suggest a removed object with the same constructor that shares the most arguments. -/
@@ -200,25 +145,25 @@ private def replacements (add remove : Array Value) : Array (Option Value) := Id
 
 private def applyChange (log : Log) (root : Option Stored) (c : Change) : IO (Option Stored) := do
   unless (c.add ++ c.remove).all Value.canonical do fail "a value is not in canonical form"
-  let removed ← c.remove.mapM (putValue log ·)
+  let removed ← c.remove.mapM (putValue log.store ·)
   for r in removed do
-    if (← Tree.find? log root r.hash).isNone then fail s!"a removed value is not in scope {c.scope}"
+    if (← Tree.find? log.store root r.hash).isNone then fail s!"a removed value is not in scope {c.scope}"
   let links := Std.HashMap.ofList (c.remove.zip removed).toList
   let added ← (c.add.zip (replacements c.add c.remove)).mapM fun (value, old) => do
-    putValue log value (old.bind fun old => (links[old]?).map Stored.link)
+    putValue log.store value (old.bind fun old => (links[old]?).map Stored.link)
   let hashes := (added ++ removed).map Stored.hash
   if (Std.HashSet.ofArray hashes).size != hashes.size then fail "a value is repeated in one change"
   for a in added do
-    if (← Tree.find? log root a.hash).isSome then fail s!"an added value is already in scope {c.scope}"
+    if (← Tree.find? log.store root a.hash).isSome then fail s!"an added value is already in scope {c.scope}"
   let edge ← log.putAtom Tree.memberAtom
-  Tree.update log root (removed.map Stored.hash) (added.map fun a => ⟨edge, a⟩)
+  Tree.update log.store root (removed.map Stored.hash).toList (added.map fun a => ⟨edge, a⟩).toList
 
 private def applyMoves (log : Log) (root : Option Stored) (moves : Array Move) : IO (Option Stored) := do
   let mut remove := #[]
   let mut add := #[]
   for move in moves do
     let edge ← log.putAtom ⟨.pointer, move.name⟩
-    let old ← Tree.find? log root edge.hash
+    let old ← Tree.find? log.store root edge.hash
     match move.target with
     | none =>
       if old.isNone then fail s!"there is no pointer named {move.name}"
@@ -228,12 +173,12 @@ private def applyMoves (log : Log) (root : Option Stored) (moves : Array Move) :
       let before ← match old with
         | some e => edgesOf log e.child.link
         | none => pure #[]
-      let value ← putValue log target.value (child? before (info "target"))
+      let value ← putValue log.store target.value (child? before (info "target"))
       let mut edges := [(← log.putAtom (info "target"), value)]
       if let some layout := target.layout then
-        edges := (← log.putAtom (info "layout"), ← putValue log layout (child? before (info "layout"))) :: edges
+        edges := (← log.putAtom (info "layout"), ← putValue log.store layout (child? before (info "layout"))) :: edges
       add := add.push ⟨edge, ← log.putNode edges⟩
-  Tree.update log root remove add
+  Tree.update log.store root remove.toList add.toList
 
 private def build (log : Log) (author message : String) (changes : Array Change) (moves : Array Move)
     (base : Option Link) : IO Stored := do
