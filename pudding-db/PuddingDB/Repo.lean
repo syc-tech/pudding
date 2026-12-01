@@ -36,6 +36,22 @@ where
       edges := (edge, ← putValue log arg (base.bind fun (_, old) => old[edge.link]?)) :: edges
     log.putNode edges (base.map Prod.fst)
 
+/-- Rebuild a value from its constructor and its other edges, which can be in any order. -/
+def assemble (head : Option Atom) (edges : List (Atom × Value)) : IO Value := do
+  match head with
+  | some ⟨.ctor, name⟩ =>
+    let value := Value.make name (edges.map fun (edge, arg) => (edge.text, arg)).toArray
+    unless edges.all (·.1.kind == .arg) && value.canonical do fail "damaged database: invalid arguments"
+    return value
+  | some ⟨.seq, _⟩ =>
+    let items ← edges.mapM fun (edge, item) => do
+      let (.item, some i) := (edge.kind, edge.text.toNat?) | fail "damaged database: invalid position"
+      return (i, item)
+    let sorted := items.toArray.qsort fun a b => a.1 < b.1
+    unless sorted.map Prod.fst == Array.range sorted.size do fail "damaged database: invalid sequence"
+    return .seq (sorted.map Prod.snd)
+  | _ => fail "damaged database: a value has no constructor"
+
 partial def getValue (log : Log) (link : Link) : IO Value := do
   match ← log.atom? link, link with
   | some ⟨.str, s⟩, _ => return .str s
@@ -44,27 +60,12 @@ partial def getValue (log : Log) (link : Link) : IO Value := do
     | none => fail "damaged database: invalid integer"
   | none, .at offset =>
     let mut head := none
-    let mut args := #[]
-    let mut items := #[]
+    let mut args := []
     for (edge, child) in (← log.node offset).edges do
-      match ← log.atom? edge with
-      | some ⟨.head, _⟩ => head := ← log.atom? child
-      | some ⟨.arg, key⟩ => args := args.push (key, ← getValue log child)
-      | some ⟨.item, i⟩ =>
-        let some i := i.toNat? | fail "damaged database: invalid position"
-        items := items.push (i, ← getValue log child)
-      | _ => fail "damaged database: not a value"
-    match head with
-    | some ⟨.ctor, name⟩ =>
-      let value := Value.make name args
-      unless items.isEmpty && value.canonical do fail "damaged database: invalid arguments"
-      return value
-    | some ⟨.seq, _⟩ =>
-      let sorted := items.qsort fun a b => a.1 < b.1
-      unless args.isEmpty && sorted.map Prod.fst == Array.range sorted.size do
-        fail "damaged database: invalid sequence"
-      return .seq (sorted.map Prod.snd)
-    | _ => fail "damaged database: a value has no constructor"
+      let some atom ← log.atom? edge | fail "damaged database: invalid edge"
+      if atom.kind == .head then head := ← log.atom? child
+      else args := (atom, ← getValue log child) :: args
+    assemble head args
   | _, _ => fail "damaged database: not a value"
 
 /-! ### Changes -/

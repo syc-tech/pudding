@@ -1,5 +1,6 @@
 import PuddingDB
 import PuddingDB.Repo
+import PuddingDB.View
 import PuddingDB.Legacy
 import Leancrypto.Codec.Hex
 
@@ -57,6 +58,12 @@ def Version.state (v : Version) (visible : String → Bool := fun _ => true) : I
   for scope in (← scopes log commit).filter visible do
     for value in ← members log commit scope do state ← IO.ofExcept (state.insertValue scope value)
   return state
+
+/-- What a caller may query in this version. -/
+def Version.view (v : Version) (visible : String → Bool) : IO View := do
+  match v.log, v.commit with
+  | some log, some commit => View.load log commit visible
+  | _, _ => return {}
 
 def Version.pointer? (v : Version) (scope name : String) : IO (Option Target) := do
   match v.log, v.commit with

@@ -58,6 +58,8 @@ private structure Broken where
   deriving Encode
 private instance : Decode Broken := ⟨fun _ => .error "broken decoder"⟩
 
+private abbrev RuleText := String × Array Json × Array (String × Array Json)
+
 private def check (ok : Bool) (detail : String) : IO Unit :=
   unless ok do throw (IO.userError detail)
 
@@ -97,17 +99,6 @@ def main : IO Unit := IO.FS.withTempDir fun dir => do
   check ((← IO.ofExcept (erased.query First)).isEmpty) "unreachable objects do not match"
   erased.save path
   check ((← Store.load path).nodeCount < db.nodeCount) "saving drops unreachable nodes"
-  -- Compare every combination of bound positions with a plain scan.
-  let triples := db.triples
-  let index := db.tripleIndex
-  for t in triples do
-    for (s, p, o) in [(false, false, false), (false, false, true), (false, true, false), (false, true, true),
-        (true, false, false), (true, false, true), (true, true, false), (true, true, true)] do
-      let found := index.find (if s then some t.subject else none) (if p then some t.predicate else none)
-        (if o then some t.object else none)
-      let expected := triples.filter fun u => (!s || u.subject == t.subject) &&
-        (!p || u.predicate == t.predicate) && (!o || u.object == t.object)
-      check (found.size == expected.size && expected.all found.contains) "triple index"
   let next ← IO.ofExcept (db.insert (First.mk #["shared", "next"]))
   check (next.nodeCount == db.nodeCount + 2) "partial structural sharing"
   next.save path
@@ -176,20 +167,70 @@ def main : IO Unit := IO.FS.withTempDir fun dir => do
   check (!(Query.plan "select * from T" (Json.mkObj []) [("T", schemaOf Checked)]).isOk) "SQL rejects proof fields"
   let x : Fixpoint.Term := .var 0
   let rules : List Fixpoint.Rule := [⟨⟨1, [x]⟩, [⟨0, [x]⟩]⟩, ⟨⟨2, [x]⟩, [⟨1, [x]⟩]⟩]
-  let (exact, steps) ← IO.ofExcept (Fixpoint.solve rules [⟨0, [5]⟩, ⟨0, [5]⟩])
-  check (exact.val.size == 3 && exact.val.contains ⟨2, [5]⟩) "solve a small program"
+  let one : Fixpoint.Fact := ⟨0, [5]⟩
+  let source : Fixpoint.Source := {
+    holds := fun f => decide (f = one)
+    lookup := fun _ _ => [one]
+    complete := by intro f known h _; simp at h; simp [h] }
+  let (exact, steps) ← IO.ofExcept (Fixpoint.solve rules source)
+  check (exact.val.size == 2 && exact.val.contains ⟨2, [5]⟩ && !exact.val.contains one)
+    "the solver keeps derived facts, and never copies stored ones"
   for limit in [0:steps] do
-    check (!(Fixpoint.solve rules [⟨0, [5]⟩] (some limit)).isOk) "every lower limit is an error, never a partial answer"
-  check (Fixpoint.solve rules [⟨0, [5]⟩] (some steps)).isOk "the limit includes its last step"
+    check (!(Fixpoint.solve rules source (some limit)).isOk) "every lower limit is an error, never a partial answer"
+  check (Fixpoint.solve rules source (some steps)).isOk "the limit includes its last step"
+  -- Datalog programs that use objects, direct edges and nested paths.
+  let person := fun (name : String) (boss : Option Value) => Value.make "Person" <|
+    #[("name", .str name), ("boss", encode boss)]
+  let ann := person "Ann" none
+  let bob := person "Bob" (some ann)
+  let cat := person "Cat" (some bob)
+  let people : Schema := { shapes := #[.sum #[("Person", #[("boss", 2), ("name", 1)])], .str, .any] }
+  let view := View.ofValues #[cat, .make "Other" #[("name", .str "Ann")]]
+  check (view.select people == #[ann, bob, cat]) "a view includes nested objects once"
+  let run := fun (sources : Array (String × Array String)) (rules : Array RuleText) (output : String) (mode : Query.Mode) => do
+    let program : Datalog.Program := ⟨sources.map fun (r, fields) => ⟨r, "Person", fields⟩,
+      rules.map fun (head, terms, body) => ⟨⟨head, terms⟩, body.map fun (r, ts) => ⟨r, ts⟩⟩, output⟩
+    Datalog.run program [("Person", people)] view mode
+  let rows := fun (sources : Array (String × Array String)) (rules : Array RuleText) (output : String) => do
+    let result ← IO.ofExcept (← run sources rules output .execute)
+    let rows ← IO.ofExcept (result.getObjValAs? (Array Json) "rows")
+    return (rows.map Json.compress).qsort (· < ·)
+  let expect := fun (values : Array Value) => (values.map fun v => (toJson #[v]).compress).qsort (· < ·)
+  check ((← rows #[("person", #["."])] #[] "person") == expect #[ann, bob, cat]) "whole objects"
+  check ((← rows #[("person", #[".name"])] #[] "person") == expect #[.str "Ann", .str "Bob", .str "Cat"]) "output a source"
+  check ((← rows #[] #[("out", #["$p"], #[(".name", #["$p", "Ann"])])] "out") ==
+    expect #[ann, .make "Other" #[("name", .str "Ann")]]) "a direct edge lookup works for any type"
+  check ((← rows #[("person", #["."])] #[("out", #["$p"], #[("person", #["$p"]), (".name", #["$p", "Ann"])])] "out") ==
+    expect #[ann]) "combine a type and an edge"
+  check ((← rows #[] #[("out", #["$n"], #[(".boss.val.name", #[toJson cat, "$n"])])] "out") ==
+    expect #[.str "Bob"]) "objects as constants, with a nested path"
+  check ((← rows #[] #[("above", #["$p", "$b"], #[(".boss.val", #["$p", "$b"])]),
+      ("above", #["$p", "$c"], #[("above", #["$p", "$b"]), (".boss.val", #["$b", "$c"])]),
+      ("out", #["$n"], #[("above", #[toJson cat, "$b"]), (".name", #["$b", "$n"])])] "out") ==
+    expect #[.str "Ann", .str "Bob"]) "recursion over direct lookups"
+  check ((← rows #[] #[("out", #["new"], #[])] "out") == expect #[.str "new"]) "a constant that is not stored"
+  check ((← rows #[] #[("out", #["$x"], #[(".name", #["$x", "$x"])])] "out").isEmpty) "repeated variables"
+  check ((← rows #[] #[] ".name").size == 4) "output an edge"
+  let invalid : List (Array (String × Array String) × Array RuleText × String) := [(#[("p", #[".missing"])], #[], "p"), (#[("p", #[".boss.val"])], #[], "p"),
+      (#[("p", #[".", "."])], #[], "p"), (#[(".p", #["."])], #[], ".p"), (#[], #[], "missing"),
+      (#[], #[(".out", #["$x"], #[(".name", #["$x", "$y"])])], ".out"),
+      (#[], #[("out", #["$x"], #[(".name", #["$x"])])], "out"), (#[], #[("out", #["$x"], #[(". name", #["$x", "$y"])])], "out"),
+      (#[], #[("out", #["$z"], #[(".name", #["$x", "$y"])])], "out")]
+  for (sources, rules, output) in invalid do
+    check (!(← run sources rules output .execute).isOk && !(← run sources rules output .explain).isOk)
+      s!"invalid program: {output}"
+  let plan ← IO.ofExcept (← run #[("person", #[".name"])] #[("out", #["$n"], #[("person", #["$n"])])] "out" .explain)
+  check (plan.compress.contains "find ($_1, .name, $n)" && plan.compress.contains "$_1 is Person") s!"explain shows the lookups: {plan.compress}"
   let broken ← IO.ofExcept (Store.empty.insertValue "main" (encode (Broken.mk "x")))
   check (!(broken.query Broken).isOk) "a broken decoder is still an error"
   let flags ← IO.ofExcept (Store.empty.insertValue "main" (.make "Flag.mk" #[("on", encode true), ("tag", .str "$x")]))
   let flag : Schema := { shapes := #[.sum #[("Flag.mk", #[("on", 1), ("tag", 1)])], .any] }
+  let flagView := View.ofValues (flags.roots "main")
   for (on, tag, expected) in [(Json.bool true, "$$x", 1), (Json.mkObj [("Bool.true", Json.mkObj [])], "$$x", 1),
       (Json.bool false, "$$x", 0), (Json.bool true, "$$y", 0), (Json.bool true, "$any", 1)] do
     let program : Datalog.Program := ⟨#[⟨"flag", "Flag", #[".on", ".tag"]⟩],
       #[⟨⟨"out", #[toJson "yes"]⟩, #[⟨"flag", #[on, toJson tag]⟩]⟩], "out"⟩
-    let result ← IO.ofExcept (← Datalog.run program [("Flag", flag)] flags.select .execute)
+    let result ← IO.ofExcept (← Datalog.run program [("Flag", flag)] flagView .execute)
     let rows ← IO.ofExcept (result.getObjValAs? (Array Json) "rows")
     check (rows.size == expected) s!"Datalog constants: {on.compress} {tag}"
   IO.FS.withTempDir fun site => do

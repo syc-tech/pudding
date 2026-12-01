@@ -63,13 +63,28 @@ integers or two strings. The planner matches every visible object.
 
 ## Datalog
 
-Pass a `PuddingDB.Datalog.Program` to `conn.datalog`. Each source names a
-bound alias and selects field paths in tuple order. A string that begins
-with one `$`, followed by a name, is a variable. Other terms are constants,
-written as JSON values and compared as database values. For a constant string
-that starts with `$`, double the first one: `"$$x"` means the string `$x`.
-With `Edge` bound to a type with fields `.src` and `.dst`, this program
-computes reachability:
+Type queries, SQL and Datalog all read through one `View`: the objects and
+triples in one version that the caller may see. Datalog is a thin client. It
+turns each condition into lookups, and never copies stored facts. While a
+program runs, it holds only the facts its rules derive, because those are not
+in the database.
+
+Pass a `PuddingDB.Datalog.Program` to `conn.datalog`. There are three kinds of
+relation:
+
+- **A source** names a bound alias and lists its fields. The field `.` is the
+  object itself. Every constructor of the type must have each field, or the
+  program is rejected.
+- **An edge**, such as `.title($movie, $title)`, follows a field from any
+  object. It can also follow a path, such as `.boss.val.name($p, $name)`. It
+  does not need a source or a type.
+- **A derived relation** is the head of a rule.
+
+A string that begins with one `$`, followed by a name, is a variable. Other
+terms are constants, written as JSON values. They can be whole objects. For a
+constant string that starts with `$`, double the first one: `"$$x"` means the
+string `$x`. With `Edge` bound to a type with fields `.src` and `.dst`, this
+program computes reachability:
 
 ```json
 {
@@ -85,12 +100,14 @@ computes reachability:
 }
 ```
 
+Here, `edge($x, $y)` becomes three lookups: `$e is Edge`, `find ($e, .src, $x)`
+and `find ($e, .dst, $y)`. Explain shows the lookups for each rule.
+
 Rules are positive and range-restricted: every variable in a rule's head must
-also appear in its body. The result is exactly the set of facts that follow
-from the sources and rules, with no duplicates and in no defined order. Lean
-proves this for the solver. The [main README](../README.md#what-is-proved)
-lists what the proof leaves out. Explain shows the order of each rule's body.
-Analyze also reports the number of steps and the elapsed time.
+also appear in its body. The result has no duplicates and no defined order.
+Lean proves that the solver's answer is exact, starting from the view's triples
+and type matches. The [main README](../README.md#what-is-proved) lists what the
+proofs leave out. Analyze also reports the number of steps and the elapsed time.
 
 Administrators and code that calls `Datalog.run` directly have no work limit,
 so a program with a very large result can use a lot of time and memory. Other
@@ -109,8 +126,9 @@ Available operations include
 | Request fields | Result |
 | --- | --- |
 | `op: "login", login, password` | Bearer token |
-| `op: "read", token, commit?` | Checkout with id, parent, submitted base, author, message and the roots of each scope (in `changes`) |
-| `op: "public", token, commit?` | Roots of the `public` scope (in `values`) and revision ID |
+| `op: "read", token, commit?` | Checkout with id, parent, submitted base, author, message and the members of each scope (in `changes`). Pointers are read separately |
+| `op: "public", token, commit?` | Members of the `public` scope (in `values`) and revision ID |
+| `op: "pointer", token, scope, name, commit?` | The pointer's target, or `null`, and the revision ID |
 | `op: "commit", token, transaction` | New head ID or a structured rejection |
 | `op: "query", token, language, spec, params?, aliases?, mode?, commit?` | Results and revision ID. `language` is `type`, `sql` or `datalog`. For `type`, `spec` is the pattern. |
 
@@ -121,9 +139,9 @@ is true if the type has proof fields.
 
 A transaction supplies a base ID, a message, and a list of
 `{scope, add, remove}` changes. Each scope can appear once. `add` and `remove`
-are lists of root values, and both are required, even when empty. Only
+are lists of member values, and both are required, even when empty. Only
 differences from the base count as edits. Additions merge with concurrent
-commits. Removing a root that a concurrent commit has already removed is a
+commits. Removing a member that a concurrent commit has already removed is a
 conflict, unless both edits have the same result. A replacement removes the old
 value and adds the new one, so competing replacements conflict. A conflict
 rejects the whole transaction with `error: "conflict"` and puts the current
@@ -132,23 +150,27 @@ application keys, so it can't detect two additions with the same ID. Set
 `strict: true` to require the base to equal HEAD. The CMS uses strict commits because plugins can read many
 objects before writing. A no-op returns the current head.
 
-The current state is in `.pudding/current.pudding`, and each commit has its
-own file in `.pudding/history/`. A commit file holds the parent, submitted
-base, author, message, a hash of the forward change, and a reverse diff. The
-commit ID is the SHA-256 digest of all of these. `public` requests and queries
-on the current version open no commit files. `read` also opens the current
-commit's file, to return its details. Older versions are rebuilt by stepping
-back from the current one. See [History](../README.md#history) for details.
+A transaction can also have `moves`, a list of `{scope, name, target}`. The
+target is either `{value, layout}`, where `layout` is optional, or `null`,
+which deletes the pointer. A move conflicts if someone else has moved that pointer since the
+base, unless it already has the same target and layout. Changes and moves are
+applied together, or not at all.
 
-An existing `.pudding/site.pudding` in the current format seeds a new history.
-Publication uses an OS lock and atomic rename. Each request loads the current
-state, and each commit rewrites it. There is no power-loss fsync guarantee, and
-there are no persistent indexes or named branches.
+Commit IDs are SHA-256 hashes. Before the first commit, the ID is 64 zeros.
+That ID always means the empty version. The single linear history is in
+`.pudding/store.pudding`. See [Storage](../README.md#storage) for details.
+
+Publishing uses an OS lock and returns only after the commit is on disk. Each
+request opens the database again. Queries load every object the caller may see
+in that version, whatever the length of the history. A commit also loads the
+current members, to check for conflicts. There are no named branches.
 
 From the repository root, exercise concurrent clients, restart persistence,
 authorization, SQL and recursive Datalog with:
 
 ```sh
-lake build pudding pudding-db
+lake build pudding pudding-db storeTests fileTests
+.lake/build/bin/fileTests
+.lake/build/bin/storeTests
 lake env python3 tests/db_socket.py
 ```

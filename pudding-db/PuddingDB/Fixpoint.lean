@@ -1,5 +1,5 @@
+import PuddingDB.Groups
 import Std.Data.HashSet
-import Std.Data.HashMap
 
 /-! What a positive Datalog program means, and a solver whose result type proves that its answer is exact.
 
@@ -34,12 +34,25 @@ def Term.eval (σ : Nat → Nat) : Term → Nat
 
 def Atom.inst (σ : Nat → Nat) (a : Atom) : Fact := ⟨a.rel, a.args.map (Term.eval σ)⟩
 
-/-- The meaning of a program: the given facts, and everything its rules derive from them. -/
-inductive Derivable (rules : List Rule) (start : List Fact) : Fact → Prop where
-  | start {f} (h : f ∈ start) : Derivable rules start f
+/-- Whether some arguments agree with the ones that are known. -/
+def fits : List (Option Nat) → List Nat → Bool
+  | [], [] => true
+  | p :: ps, v :: vs => p.all (· == v) && fits ps vs
+  | _, _ => false
+
+/-- The database, as the solver sees it. The solver asks for stored facts when it needs them, and never
+keeps a copy. A lookup must include every stored fact that fits, and each one is checked with `holds`. -/
+structure Source where
+  holds : Fact → Bool
+  lookup : Nat → List (Option Nat) → List Fact
+  complete : ∀ f known, holds f = true → fits known f.args = true → f ∈ lookup f.rel known
+
+/-- The meaning of a program: the stored facts, and everything its rules derive from them. -/
+inductive Derivable (rules : List Rule) (source : Source) : Fact → Prop where
+  | stored {f} (h : source.holds f = true) : Derivable rules source f
   | rule {r} (h : r ∈ rules) (σ : Nat → Nat)
-      (premises : ∀ a ∈ r.body, Derivable rules start (a.inst σ)) :
-      Derivable rules start (r.head.inst σ)
+      (premises : ∀ a ∈ r.body, Derivable rules source (a.inst σ)) :
+      Derivable rules source (r.head.inst σ)
 
 /-! ### Matching one atom -/
 
@@ -65,6 +78,17 @@ theorem Term.value?_eval {env : Env} {σ : Nat → Nat} (agrees : env.Agrees σ)
   cases t with
   | var x => exact agrees x v h
   | const c => simpa [Term.value?, Term.eval] using h
+
+def Atom.known (a : Atom) (env : Env) : List (Option Nat) := a.args.map (Term.value? env)
+
+theorem fits_known {env : Env} {σ : Nat → Nat} (agrees : env.Agrees σ) (ts : List Term) :
+    fits (ts.map (Term.value? env)) (ts.map (Term.eval σ)) = true := by
+  induction ts with
+  | nil => rfl
+  | cons t ts ih =>
+    cases h : t.value? env with
+    | none => simp [fits, h, ih]
+    | some v => simp [fits, h, ih, Term.value?_eval agrees h]
 
 /-- Matching never misses an assignment that fits. -/
 theorem unify_complete {σ : Nat → Nat} (ts : List Term) (env : Env) (agrees : env.Agrees σ) :
@@ -112,71 +136,33 @@ theorem Atom.keys_subset {a : Atom} {env : Env} {σ : Nat → Nat} (agrees : env
   apply List.mk_mem_zipIdx_iff_getElem?.mpr
   simp [Atom.inst, hi, he]
 
-/-- Each group stores its size, so a search can choose the smallest. The sizes need not be trusted. -/
-abbrev Index := Std.HashMap Key (Nat × List Fact)
-
-def Index.group (index : Index) (k : Key) : Nat × List Fact := index.getD k (0, [])
-
-def Index.addTo (f : Fact) : List Key → Index → Index
-  | [], index => index
-  | k :: ks, index =>
-    let (n, fs) := index.group k
-    Index.addTo f ks (index.insert k (n + 1, f :: fs))
-
-theorem Index.addTo_spec (f : Fact) (ks : List Key) (index : Index) :
-    (∀ k g, g ∈ (index.group k).2 → g ∈ ((Index.addTo f ks index).group k).2) ∧
-    (∀ k ∈ ks, f ∈ ((Index.addTo f ks index).group k).2) := by
-  induction ks generalizing index with
-  | nil => exact ⟨fun _ _ h => h, by simp⟩
-  | cons k ks ih =>
-    simp only [Index.addTo]
-    obtain ⟨keep, added⟩ := ih (index.insert k ((index.group k).1 + 1, f :: (index.group k).2))
-    refine ⟨fun k' g hg => keep k' g ?_, fun k' hk' => ?_⟩
-    · simp only [Index.group, Std.HashMap.getD_insert] at hg ⊢
-      split
-      · rename_i eq
-        have eq : k = k' := by simpa using eq
-        subst eq
-        exact List.mem_cons_of_mem _ hg
-      · exact hg
-    · rcases List.mem_cons.mp hk' with rfl | hk'
-      · apply keep
-        simp [Index.group]
-      · exact added k' hk'
-
-def Index.smallest (index : Index) : List Key → Nat × List Fact → Nat × List Fact
-  | [], best => best
-  | k :: ks, best =>
-    let next := index.group k
-    Index.smallest index ks (if next.1 < best.1 then next else best)
-
-theorem Index.mem_smallest {index : Index} {f : Fact} (ks : List Key) (best : Nat × List Fact)
-    (hb : f ∈ best.2) (hk : ∀ k ∈ ks, f ∈ (index.group k).2) : f ∈ (index.smallest ks best).2 := by
-  induction ks generalizing best with
-  | nil => exact hb
-  | cons k ks ih =>
-    simp only [Index.smallest]
-    apply ih
-    · split
-      · exact hk k (by simp)
-      · exact hb
-    · exact fun k' h => hk k' (by simp [h])
-
-/-- Facts that are proved derivable, with an index proved to contain all of them. -/
-structure Table (rules : List Rule) (start : List Fact) where
+/-- Derived facts only, each proved derivable, with an index proved to contain all of them. -/
+structure Table (rules : List Rule) (source : Source) where
   private mk ::
   facts : Std.HashSet Fact
-  index : Index
-  sound : ∀ f, f ∈ facts → Derivable rules start f
-  indexed : ∀ f, f ∈ facts → ∀ k ∈ f.keys, f ∈ (index.group k).2
+  index : Groups Key Fact
+  sound : ∀ f, f ∈ facts → Derivable rules source f
+  indexed : ∀ f, f ∈ facts → ∀ k ∈ f.keys, f ∈ (Groups.group index k).2
 
-def Table.empty (rules : List Rule) (start : List Fact) : Table rules start :=
-  ⟨∅, ∅, by simp, by simp⟩
+def Table.empty (rules : List Rule) (source : Source) : Table rules source := ⟨∅, ∅, by simp, by simp⟩
+
+/-- Whether a fact is stored or has been derived. -/
+def Table.has (t : Table rules source) (f : Fact) : Bool := source.holds f || t.facts.contains f
+
+theorem Table.has_iff {t : Table rules source} {f : Fact} :
+    t.has f = true ↔ source.holds f = true ∨ f ∈ t.facts := by
+  simp [Table.has]
+
+theorem Table.derivable {t : Table rules source} {f : Fact} (h : t.has f = true) :
+    Derivable rules source f := by
+  rcases Table.has_iff.mp h with h | h
+  · exact .stored h
+  · exact t.sound f h
 
 /-- The only way to add a fact is to supply a proof that it is derivable. -/
-def Table.add (t : Table rules start) (f : Fact) (h : Derivable rules start f) : Table rules start where
+def Table.add (t : Table rules source) (f : Fact) (h : Derivable rules source f) : Table rules source where
   facts := t.facts.insert f
-  index := Index.addTo f f.keys t.index
+  index := Groups.add f f.keys t.index
   sound := by
     intro g hg
     rcases Std.HashSet.mem_insert.mp hg with eq | hg
@@ -185,30 +171,35 @@ def Table.add (t : Table rules start) (f : Fact) (h : Derivable rules start f) :
     · exact t.sound g hg
   indexed := by
     intro g hg k hk
-    obtain ⟨keep, added⟩ := Index.addTo_spec f f.keys t.index
+    obtain ⟨keep, added⟩ := Groups.add_spec f f.keys t.index
     rcases Std.HashSet.mem_insert.mp hg with eq | hg
     · have eq : f = g := by simpa using eq
       subst eq
       exact added k hk
     · exact keep k g (t.indexed g hg k hk)
 
-def Table.candidates (t : Table rules start) (a : Atom) (env : Env) : List Fact :=
-  (t.index.smallest (a.keys env) (t.index.group (a.rel, none))).2
+/-- Ask the database for stored facts, and look up derived facts here. -/
+def Table.candidates (t : Table rules source) (a : Atom) (env : Env) : List Fact :=
+  source.lookup a.rel (a.known env) ++
+    (Groups.smallest t.index (a.keys env) (Groups.group t.index (a.rel, none))).2
 
-theorem Table.mem_candidates {t : Table rules start} {a : Atom} {env : Env} {σ : Nat → Nat}
-    (agrees : env.Agrees σ) (h : a.inst σ ∈ t.facts) : a.inst σ ∈ t.candidates a env :=
-  Index.mem_smallest _ _ (t.indexed _ h _ (by simp [Fact.keys, Atom.inst]))
-    fun _ hk => t.indexed _ h _ (Atom.keys_subset agrees hk)
+theorem Table.mem_candidates {t : Table rules source} {a : Atom} {env : Env} {σ : Nat → Nat}
+    (agrees : env.Agrees σ) (h : t.has (a.inst σ) = true) : a.inst σ ∈ t.candidates a env := by
+  rcases Table.has_iff.mp h with h | h
+  · exact List.mem_append_left _ (source.complete _ (a.known env) h (fits_known agrees a.args))
+  · exact List.mem_append_right _ <|
+      Groups.mem_smallest _ _ (t.indexed _ h _ (by simp [Fact.keys, Atom.inst]))
+        fun _ hk => t.indexed _ h _ (Atom.keys_subset agrees hk)
 
 /-- Check a suggested rule application. Add its conclusion only if every premise is already proved.
 This always returns the table, so callers need not keep the old one, and it can be updated in place. -/
-def Table.derive (t : Table rules start) (r : Rule) (hr : r ∈ rules) (env : Env) :
-    Option Fact × Table rules start :=
+def Table.derive (t : Table rules source) (r : Rule) (hr : r ∈ rules) (env : Env) :
+    Option Fact × Table rules source :=
   let σ := fun x => (env.lookup x).getD 0
-  if h : ∀ a ∈ r.body, a.inst σ ∈ t.facts then
+  if h : ∀ a ∈ r.body, t.has (a.inst σ) = true then
     let f := r.head.inst σ
-    if f ∈ t.facts then (none, t)
-    else (some f, t.add f (.rule hr σ fun a ha => t.sound _ (h a ha)))
+    if t.has f then (none, t)
+    else (some f, t.add f (.rule hr σ fun a ha => t.derivable (h a ha)))
   else (none, t)
 
 /-! ### Checking that nothing is missing -/
@@ -254,12 +245,12 @@ theorem mapM_value? {env : Env} {σ : Nat → Nat} (agrees : env.Agrees σ) (ts 
     simp [Term.value?_eval agrees hv, ih hrest]
 
 /-- Check that the conclusion is present for every way to match the rest of a rule's body. -/
-def closedFrom (t : Table rules start) (limit : Option Nat) (head : Atom) :
+def closedFrom (t : Table rules source) (limit : Option Nat) (head : Atom) :
     List Atom → Env → Nat → Except String Nat
   | [], env, work =>
     match head.inst? env with
     | none => .error "a rule's conclusion has an unbound variable"
-    | some f => if f ∈ t.facts then step limit work else .error "Datalog search missed a fact"
+    | some f => if t.has f then step limit work else .error "Datalog search missed a fact"
   | a :: rest, env, work =>
     checkAll (fun f work =>
       match step limit work with
@@ -269,10 +260,10 @@ def closedFrom (t : Table rules start) (limit : Option Nat) (head : Atom) :
         | none => .ok work
         | some env => closedFrom t limit head rest env work) (t.candidates a env) work
 
-theorem closedFrom_spec {t : Table rules start} {limit : Option Nat} {head : Atom} (body : List Atom)
+theorem closedFrom_spec {t : Table rules source} {limit : Option Nat} {head : Atom} (body : List Atom)
     {env : Env} {work result : Nat} (h : closedFrom t limit head body env work = .ok result)
-    {σ : Nat → Nat} (agrees : env.Agrees σ) (premises : ∀ a ∈ body, a.inst σ ∈ t.facts) :
-    head.inst σ ∈ t.facts := by
+    {σ : Nat → Nat} (agrees : env.Agrees σ) (premises : ∀ a ∈ body, t.has (a.inst σ) = true) :
+    t.has (head.inst σ) = true := by
   induction body generalizing env work result with
   | nil =>
     simp only [closedFrom] at h
@@ -295,18 +286,18 @@ theorem closedFrom_spec {t : Table rules start} {limit : Option Nat} {head : Ato
     · simp only [Atom.inst, hunify] at hcheck
       exact ih hcheck agrees' fun b hb => premises b (by simp [hb])
 
-/-- A set that contains the given facts, and that no rule can extend, contains everything derivable. -/
-theorem complete_of_closed {t : Table rules start} (base : ∀ f ∈ start, f ∈ t.facts)
-    (closed : ∀ r ∈ rules, ∀ σ, (∀ a ∈ r.body, a.inst σ ∈ t.facts) → r.head.inst σ ∈ t.facts)
-    {f : Fact} (h : Derivable rules start f) : f ∈ t.facts := by
+/-- If no rule can add anything, the stored and derived facts include everything derivable. -/
+theorem complete_of_closed {t : Table rules source}
+    (closed : ∀ r ∈ rules, ∀ σ, (∀ a ∈ r.body, t.has (a.inst σ) = true) → t.has (r.head.inst σ) = true)
+    {f : Fact} (h : Derivable rules source f) : t.has f = true := by
   induction h with
-  | start h => exact base _ h
+  | stored h => exact Table.has_iff.mpr (.inl h)
   | rule h σ _ ih => exact closed _ h σ ih
 
 /-! ### Search, which does not need to be trusted -/
 
 /-- Collect the ways to match some atoms. -/
-def matchAtoms (t : Table rules start) (limit : Option Nat) :
+def matchAtoms (t : Table rules source) (limit : Option Nat) :
     List Atom → Env → Nat × List Env → Except String (Nat × List Env)
   | [], env, (work, found) => .ok (work, env :: found)
   | a :: rest, env, state =>
@@ -316,9 +307,9 @@ def matchAtoms (t : Table rules start) (limit : Option Nat) :
       | none => return (work, found)
       | some env => matchAtoms t limit rest env (work, found)
 
-/-- Use each new fact in every body position, joined with all the facts found so far. -/
-partial def saturate (t : Table rules start) (limit : Option Nat) (work : Nat) :
-    List Fact → Except String (Table rules start × Nat)
+/-- Use each derived fact in every body position, joined with the database and all the facts found so far. -/
+partial def saturate (t : Table rules source) (limit : Option Nat) (work : Nat) :
+    List Fact → Except String (Table rules source × Nat)
   | [] => .ok (t, work)
   | f :: queue => do
     let mut t := t
@@ -337,29 +328,31 @@ partial def saturate (t : Table rules start) (limit : Option Nat) (work : Nat) :
               if let some g := added then queue := g :: queue
     saturate t limit work queue
 
-/-- The exact meaning of a program, or an error. The limit can stop a run, but never changes its answer. -/
-def solve (rules : List Rule) (start : List Fact) (limit : Option Nat := none) :
-    Except String ({ facts : Std.HashSet Fact // ∀ f, f ∈ facts ↔ Derivable rules start f } × Nat) := do
-  let mut t := Table.empty rules start
+/-- The derived part of a program's exact meaning, or an error. Together with the facts already in the
+database, it contains exactly what is derivable. A limit can stop a run, but never changes its answer. -/
+def solve (rules : List Rule) (source : Source) (limit : Option Nat := none) :
+    Except String ({ facts : Std.HashSet Fact //
+      ∀ f, source.holds f = true ∨ f ∈ facts ↔ Derivable rules source f } × Nat) := do
+  let mut t := Table.empty rules source
   let mut queue := []
-  for ⟨f, hf⟩ in start.attach do
-    unless f ∈ t.facts do
-      t := t.add f (.start hf)
-      queue := f :: queue
-  -- Rules with no premises do not depend on any fact.
+  let mut work := 0
+  -- First apply every rule to what is already known. After that, each step must use a new fact.
   for ⟨r, hr⟩ in rules.attach do
-    if r.body.isEmpty then
-      let (added, next) := t.derive r hr []
+    work ← step limit work
+    let (next, envs) ← matchAtoms t limit r.body [] (work, [])
+    work := next
+    for env in envs do
+      let (added, next) := t.derive r hr env
       t := next
       if let some f := added then queue := f :: queue
-  let (table, work) ← saturate t limit 0 queue
-  if base : ∀ f ∈ start, f ∈ table.facts then
-    match closed : checkAll (fun (r : Rule) work => closedFrom table limit r.head r.body [] work) rules work with
-    | .error e => throw e
-    | .ok total =>
-      return (⟨table.facts, fun f => ⟨table.sound f, complete_of_closed base fun r hr σ premises => by
-        obtain ⟨_, _, h⟩ := checkAll_spec _ closed r hr
-        exact closedFrom_spec _ h (by intro x v hx; simp at hx) premises⟩⟩, total)
-  else throw "Datalog search lost a given fact"
+  let (table, used) ← saturate t limit work queue
+  match closed : checkAll (fun (r : Rule) work => closedFrom table limit r.head r.body [] work) rules used with
+  | .error e => throw e
+  | .ok total =>
+    return (⟨table.facts, fun f => by
+      rw [← Table.has_iff]
+      refine ⟨table.derivable, complete_of_closed fun r hr σ premises => ?_⟩
+      obtain ⟨_, _, h⟩ := checkAll_spec _ closed r hr
+      exact closedFrom_spec _ h (by intro x v hx; simp at hx) premises⟩, total)
 
 end PuddingDB.Fixpoint

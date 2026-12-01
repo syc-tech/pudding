@@ -10,7 +10,7 @@ private def err (code : String) (detail : Lean.Json := .null) :=
 private def datalogLimit (role : Pudding.Auth.Role) : Option Nat :=
   if role == .admin then none else some 5000000
 
-private def query (role : Pudding.Auth.Role) (args : Lean.Json) (source : Query.Source) : IO (Except String Lean.Json) := do
+private def query (role : Pudding.Auth.Role) (args : Lean.Json) (view : View) : IO (Except String Lean.Json) := do
   let input : Except String (String × Lean.Json × Query.Mode × Query.Aliases) := do
     let mode ← match args.getObjVal? "mode" with
       | .ok value => fromJson? value
@@ -25,16 +25,16 @@ private def query (role : Pudding.Auth.Role) (args : Lean.Json) (source : Query.
     match language with
     | "type" =>
       match (fromJson? spec : Except String Schema) with
-      | .ok schema => return .ok (Lean.Json.mkObj [("rows", toJson (source schema))])
+      | .ok schema => return .ok (Lean.Json.mkObj [("rows", toJson (view.select schema))])
       | .error e => return .error e
     | "sql" =>
       let plan := spec.getStr? >>= fun sql => Query.plan sql ((args.getObjVal? "params").toOption.getD .null) aliases
       match plan with
-      | .ok p => Query.run p source mode
+      | .ok p => Query.run p view mode
       | .error e => return .error e
     | "datalog" =>
       match fromJson? spec with
-      | .ok p => Datalog.run p aliases source mode (datalogLimit role)
+      | .ok p => Datalog.run p aliases view mode (datalogLimit role)
       | .error e => return .error e
     | _ => return .error "Unknown query language"
 
@@ -85,8 +85,7 @@ def handle (root : System.FilePath) (args : Lean.Json) : IO Lean.Json := do
       diff .empty (← version.state)⟩
     return Lean.Json.mkObj [("commit", toJson view)]
   if op == "query" then
-    let all ← version.state visible
-    match ← query actor.user.role args (all.select ·) with
+    match ← query actor.user.role args (← version.view visible) with
     | .ok result => return result.setObjVal! "commit" (toJson id)
     | .error e => return err "invalid_query" (toJson e)
   let all ← version.state (· == publicScope)

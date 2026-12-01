@@ -7,9 +7,6 @@ open Lean History
 /-- Names used in a query, each bound by the application to a structural pattern. -/
 abbrev Aliases := List (String × Schema)
 
-/-- The objects a caller may see that match a pattern. -/
-abbrev Source := Schema → Array Value
-
 def resolveType (aliases : Aliases) (name : String) : Except String Schema :=
   match aliases.lookup name with
   | some schema =>
@@ -24,6 +21,20 @@ def field (row : Value) (path : String) : Except String Value :=
       | some (_, v) => .ok v
       | none => .error s!"Missing field {key}"
     | _ => .error s!"Missing field {key}"
+
+/-- Whether every value of a type has this path. It is checked before the query runs, so a misspelled
+field is an error, even if there is no data. -/
+def hasPath (schema : Schema) (path : String) : Bool := Id.run do
+  let mut shapes := [0]
+  for key in (path.drop 1).toString.splitOn "." do
+    let mut next := []
+    for shape in shapes do
+      let some (Shape.sum ctors) := schema.shapes[shape]? | return false
+      for (_, fields) in ctors do
+        let some (_, child) := fields.find? (·.1 == key) | return false
+        next := child :: next
+    shapes := next.eraseDups
+  return true
 
 def validField (s : String) := s.startsWith "." &&
   ((s.drop 1).toString.splitOn ".").all (fun k => !k.isEmpty && k.toList.all (fun c => c.isAlphanum || c == '_'))
@@ -125,14 +136,14 @@ private def matchesFilter (row : Value) (f : Filter) : Except String Bool := do
     | ">" => ord == .gt
     | _ => ord != .lt
 
-def run (p : Plan) (source : Source) (mode : Mode) : IO (Except String Json) := do
+def run (p : Plan) (view : View) (mode : Mode) : IO (Except String Json) := do
   let start ← IO.monoNanosNow
   let mut ops := #[Json.mkObj [("match", toJson p.name)]]
   for f in p.filters do ops := ops.push (Json.mkObj [("filter", toJson f.path), ("op", toJson f.op)])
   if let some (path, desc) := p.order then ops := ops.push (Json.mkObj [("sort", toJson path), ("descending", toJson desc)])
   ops := ops.push (Json.mkObj [("project", toJson p.fields)])
   if mode == .explain then return .ok (Json.mkObj [("plan", .arr ops)])
-  let input := source p.schema
+  let input := view.select p.schema
   let result : Except String (Array Json) := do
     let mut rows ← input.filterM (fun row => p.filters.allM (matchesFilter row))
     if let some (path, desc) := p.order then

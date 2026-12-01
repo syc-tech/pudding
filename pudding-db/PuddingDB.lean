@@ -230,41 +230,6 @@ def Store.query (s : Store) (α : Type) [Decode α] (scope := "main")
     (pattern : HasSchema α := by pudding_schema) : Except String (Array α) :=
   pattern.schema.decodeMatches (s.select pattern.schema (· == scope))
 
-/-! ### Triples -/
-
-/-- Three orderings cover all eight combinations of bound positions. Build an index for repeated
-lookups. It is derived from the triples and is never saved. -/
-structure TripleIndex where
-  private mk ::
-  private spo : Std.HashMap Nat (Array Triple)
-  private pos : Std.HashMap Predicate (Std.HashMap Object (Array Triple))
-  private osp : Std.HashMap Object (Array Triple)
-
-def Store.triples (s : Store) (visible : String → Bool := fun _ => true) : Array Triple :=
-  (s.objects visible).flatMap fun
-    | .node id => s.nodes[id]!.triples id
-    | _ => #[]
-
-def Store.tripleIndex (s : Store) (visible : String → Bool := fun _ => true) : TripleIndex := Id.run do
-  let mut spo : Std.HashMap Nat (Array Triple) := {}
-  let mut pos : Std.HashMap Predicate (Std.HashMap Object (Array Triple)) := {}
-  let mut osp : Std.HashMap Object (Array Triple) := {}
-  for t in s.triples visible do
-    spo := spo.alter t.subject fun ts => some ((ts.getD #[]).push t)
-    pos := pos.alter t.predicate fun objects =>
-      some ((objects.getD {}).alter t.object fun ts => some ((ts.getD #[]).push t))
-    osp := osp.alter t.object fun ts => some ((ts.getD #[]).push t)
-  return ⟨spo, pos, osp⟩
-
-def TripleIndex.find (index : TripleIndex) (subject : Option Nat := none)
-    (predicate : Option Predicate := none) (object : Option Object := none) : Array Triple :=
-  match subject, predicate, object with
-  | some s, p, o => (index.spo.getD s #[]).filter fun t => p.all (· == t.predicate) && o.all (· == t.object)
-  | none, some p, some o => (index.pos.getD p {}).getD o #[]
-  | none, some p, none => (index.pos.getD p {}).valuesArray.flatten
-  | none, none, some o => index.osp.getD o #[]
-  | none, none, none => index.spo.valuesArray.flatten
-
 /-! ### Snapshot files -/
 
 private def header := "PUDDING-DB 3"

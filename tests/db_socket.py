@@ -78,6 +78,34 @@ def datalog_checks(request, change, token, visitor, program, aliases):
                 rows = run(spec, auth)["rows"]
                 assert len(rows) == len(expected) and {tuple(r) for r in rows} == expected, (trial, pairs, rules)
 
+    # A reader's lookups must not reach private objects, even by following an edge directly.
+    edges([(1, 2)], "public")
+    head = request(op="read", token=token)["commit"]["id"]
+    head = change(head, {"private": ([{"Edge.mk": dict(src=71, dst=72)}], [])})["id"]
+    direct = dict(sources=[], output="out",
+                  rules=[dict(head=dict(relation="out", terms=["$x"]), body=[dict(relation=".src", terms=["$e", "$x"])])])
+    assert sorted(r[0] for r in run(direct)["rows"]) == [1, 71]
+    assert run(direct, visitor)["rows"] == [[1]]
+    guess = dict(direct, rules=[dict(head=dict(relation="out", terms=["$x"]), body=[
+        dict(relation=".dst", terms=[{"Edge.mk": dict(src=71, dst=72)}, "$x"])])])
+    assert run(guess)["rows"] == [[72]] and run(guess, visitor)["rows"] == []
+
+    # Pointers move in the same transactions, and can be read by scope.
+    def move(base, scope, target):
+        return request(op="commit", token=token, transaction=dict(
+            base=base, message="move", changes=[], moves=[dict(scope=scope, name="home", target=target)]))
+
+    page = dict(value={"Note.mk": dict(text="hi")}, layout="  -- comment")
+    head = move(move(head, "public", page)["id"], "private", page)["id"]
+    read = lambda auth, scope, **options: request(op="pointer", token=auth, scope=scope, name="home", **options)
+    assert read(visitor, "public")["target"] == page and read(token, "private")["target"] == page
+    assert read(visitor, "private")["error"] == "forbidden"
+    moved = move(head, "public", dict(value="other"))["id"]
+    assert move(head, "public", dict(value="rival"))["error"] == "conflict"
+    assert read(visitor, "public")["target"]["value"] == "other"
+    assert read(visitor, "public", commit=head)["target"] == page
+    assert "id" in move(moved, "public", None) and read(visitor, "public")["target"] is None
+
     # Readers have a budget. Administrators do not. Going over it never returns partial results.
     edges([(i, j) for i in range(15) for j in range(15)], "public")
     names = ["$a", "$b", "$c", "$d", "$e", "$f"]

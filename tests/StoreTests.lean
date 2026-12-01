@@ -1,4 +1,4 @@
-import PuddingDB.Repo
+import PuddingDB.View
 open PuddingDB PuddingDB.Log PuddingDB.Repo PuddingDB.Merkle
 
 private def check (ok : Bool) (message : String) : IO Unit :=
@@ -164,6 +164,43 @@ private def sharing (dir : System.FilePath) : IO Unit := do
   check ((← counts.get).1 ≥ 60 && (← counts.get).2 == maxDepth) s!"fallbacks are used, up to the limit: {← counts.get}"
   discard reader.verify
 
+/-- What is read from disk must be exactly what the definition of a view says. -/
+private def views (dir : System.FilePath) : IO Unit := do
+  let log ← Log.open (dir / "views.pudding") (writable := true)
+  let shared := object 1 "shared"
+  let secret := object 2 "secret"
+  let target := object 3 "only a pointer's target"
+  let layout := Value.ctor "Layout" #[("comment", .str "only a layout")]
+  discard <| commit log "t" "1" #[{ scope := "public", add := #[object 1 "old"] }]
+  let public' := #[shared, .seq #[shared, .str "x", .int 4], .str "x", .ctor "Wrap" #[("in", .seq #[shared])],
+    .str "a member that is a long literal, so it has its own record"]
+  let c ← commit log "t" "2" #[{ scope := "public", add := public', remove := #[object 1 "old"] },
+    { scope := "private", add := #[secret, shared] }] #[⟨"public", "p", some ⟨target, some layout⟩⟩]
+  let same := fun (read expected : View) =>
+    let sort := fun (hs : Array Hash) => hs.qsort (· < ·)
+    sort (read.objects.map (·.1)) == sort (expected.objects.map (·.1)) &&
+    expected.objects.all (fun (h, v) => read.values.get? h == some v && View.hashOf v == h) &&
+    read.triples.length == expected.triples.length &&
+    (Std.HashSet.ofList read.triples).size == read.triples.length &&
+    expected.triples.all (Std.HashSet.ofList read.triples).contains
+  let reader ← Log.open (dir / "views.pudding")
+  let seen ← View.load reader c (· == "public")
+  check (same seen (View.ofValues (public'.push target))) "a view holds exactly the visible objects and triples"
+  check (same (← View.load reader c fun _ => true) (View.ofValues (public' ++ #[target, secret]))) "view every scope"
+  check ((← View.load reader c fun _ => false).objects.isEmpty) "view no scopes"
+  let hidden := #[secret, .str "secret", layout, .str "only a layout", object 1 "old", .str "old"]
+  for value in hidden do
+    let h := View.hashOf value
+    check (!seen.values.contains h && (seen.graph.get.find { parent := h }).isEmpty &&
+      (seen.graph.get.find { child := h }).isEmpty) "no lookup reaches a hidden object, a layout or an older version"
+  for t in seen.triples do
+    for p in [{}, { parent := t.parent }, { edge := t.edge }, { child := t.child }, { parent := t.parent, edge := t.edge },
+        { parent := t.parent, child := t.child }, { edge := t.edge, child := t.child }, ⟨t.parent, t.edge, t.child⟩] do
+      let p : Graph.Pattern := p
+      let found := seen.graph.get.find p
+      let expected := seen.triples.filter p.fits
+      check (found.length == expected.length && expected.all found.contains) "every combination of known parts"
+
 private def copy (source target : System.FilePath) : IO Unit := do
   IO.FS.writeBinFile target (← IO.FS.readBinFile source)
 
@@ -272,6 +309,7 @@ def main : IO Unit := IO.FS.withTempDir fun dir => do
   basics dir
   randomEdits dir
   sharing dir
+  views dir
   crashes dir
   readers dir
   IO.println "All storage checks passed."

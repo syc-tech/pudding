@@ -25,7 +25,7 @@ Values are literals, sequences, or data constructors applied to named
 arguments. The database stores no types. At each query, the elaborator turns
 the Lean type into a structural pattern. The database matches every object in
 the scope against the whole pattern, including nested objects. The application
-then decodes the matches. Literals come first, followed by nodes in ID order.
+then decodes the matches. Results have no defined order.
 
 Constructor names are part of a value, so two structures with the same fields
 but different constructors stay distinct. Type arguments are not stored. There
@@ -52,36 +52,80 @@ Inserted values are roots in a named scope, which is `main` by default. Scopes
 control ownership and access. They are independent of types. The CMS keeps
 pages in `public` and gives each plugin its own scope.
 
-## What is proved
+## Storage
 
-`Matches` in [Correctness.lean](pudding-db/PuddingDB/Correctness.lean) defines
-what it means for a value to have the structure described by a schema. Lean
-proves these facts:
+A site's data is in `.pudding/store.pudding`. Everything is stored as triples:
 
-- `accepts_iff_matches`: the function used by every structural query accepts
-  a value exactly when `Matches` holds.
-- `empty_matches_every_sequence`: the empty sequence matches every sequence
-  type.
-- `Fixpoint.solve`: `Derivable` in [Fixpoint.lean](pudding-db/PuddingDB/Fixpoint.lean)
-  defines the meaning of a Datalog program. The solver's return type includes
-  a proof that a fact is in the result exactly when it is `Derivable`. The
-  search does not need to be trusted: every fact is checked before it is
-  added, and a final check confirms that none are missing.
-- `Reverse.undo_edit`: undoing an edit to a list of roots restores the
-  original list, including its order.
+```text
+(parent hash, edge hash, child hash)
+```
 
-The proofs use only Lean's standard axioms. They do not cover how a schema is
-computed from a Lean type, the derived or handwritten codecs, hash-consing,
-reachability, files or SQL. For Datalog, they do not cover parsing, choosing
-source rows, or numbering values and relations for the solver. They also do
-not prove that the search finishes. For history, they cover edits to lists of
-roots, but not the store, hashing, files or locking. Tests cover parts of these, and
-runtime checks cover some of them. `lake test` builds the proofs.
+A parent's hash covers its sorted `(edge, child)` pairs, so the order of its
+edges does not matter. An object's constructor is one of its edges. Array
+positions are edges too, so arrays keep their order. Each distinct node is
+stored once, whichever version or scope uses it. Very short text and numbers
+are written inside the triples that use them, but their hashes are the same.
 
-## The file
+**Versions.** A commit links to a state, to the previous commit, and to the
+commit its author started from. A state links each scope to its members and its
+pointers, which are both kept in hash trees. A tree's shape depends only on its
+contents, so equal states have the same hash, however they were reached. A
+change adds new nodes only along the paths that changed. Each version has its
+own root, so its state is read directly. Finding an old commit follows one link
+for each commit in between. Members of a scope have no order.
 
-A `.pudding` file is a UTF-8 snapshot. Its first line is `PUDDING-DB 3`.
-Each `T` line is a `[subject, predicate, object]` triple:
+**Pointers.** Objects never change. A named pointer can be moved to another
+object, in the same transaction as any other change. A pointer can also have a
+layout, for things that are not part of the object's identity, such as order,
+whitespace and comments. Files with different formatting can share one object
+while each keeps its own layout. The Markdown importer does not save layouts
+yet. Queries include pointer targets, but not layouts.
+
+**Fallback.** On disk, a changed node can be stored as its differences from an
+older node, which is used for everything else. Hashes always cover all of a
+node's edges, so this never affects identity. After 16 fallbacks in a row, the
+next version is stored in full. The differences are used only if they rebuild
+the node exactly and take less space.
+
+**The file.** New data is only ever added to the end. A link is a distance back
+in the file, so a reader can jump straight to what it needs. The only record
+that changes is the current version. It has two copies, each with a checksum,
+which are updated in turn. A commit forces its data to disk before it updates
+this record, and then forces the record to disk too. A commit that fails while
+this is happening makes the writer stop until the database is reopened. Readers
+need no lock, and keep the version they opened. Writers use a lock.
+
+`store.pudding.index` helps writers find existing hashes. It only makes
+suggestions, and the stored contents are always compared. If it is missing or
+does not match the main file, the next write rebuilds it by reading the whole
+main file. Doubling its size also takes longer than a normal commit. You only
+need to back up `store.pudding`.
+
+The engine is written in Lean. `native/file.c` contains the only C code in the
+database itself. It opens files, reads and writes at a position, gets or
+changes a file's size, and forces data to disk.
+
+Reading checks a record's format, but does not calculate every hash again.
+`Log.verify` checks the whole file: every hash, the order of every node's
+edges, and that nothing is stored twice.
+
+### Older databases
+
+Run `lake exe pudding migrate` to convert a version 3 database. It compares
+every version with the original before putting the new file in place, and does
+not change the old files. Commit IDs do change. Until an older database has
+been converted or moved aside, Pudding reports an error, so it is never treated
+as empty. Versions 1 and 2, and the older `history.pudding` file, cannot be
+converted. Move them aside, then run `lake exe pudding import` to rebuild pages
+from Markdown. This does not restore plugin data or pages that were written
+directly to the database.
+
+Constructor and argument names are part of the data. After one is renamed, or a
+field's structure changes, older values no longer match the new type. Queries
+leave them out without an error. There are no migrations for application types.
+
+In-memory stores can still be saved as readable `PUDDING-DB 3` snapshots, which
+also list one triple per line:
 
 ```text
 PUDDING-DB 3
@@ -96,55 +140,38 @@ R ["main",[2]]
 END 7 1
 ```
 
-A `null` predicate marks a node's head. Its object is a constructor name, or
-`[]` for a sequence. A string predicate is an argument name, and a number is a
-sequence position. These are separate kinds of data, so no name is reserved.
-Every other object is a string, an integer, or `[id]` for an earlier node.
-Nodes are hash-consed: each distinct structure is stored once, however many
-objects contain it. Literals are written inside triples. `R` lines record the
-roots in each scope. Loading checks the references, ordering, duplicates and
-the final counts. Saving drops nodes that no root can reach.
+## What is proved
 
-`Store.tripleIndex` builds in-memory SPO, POS and OSP indexes, which cover all
-eight combinations of bound positions. They are never saved. Type, SQL and
-Datalog queries do not use them yet.
+Lean proves these facts, using only its standard axioms:
 
-## History
+| Theorem | What it says |
+| --- | --- |
+| `accepts_iff_matches` | Structural matching accepts a value exactly when `Matches` holds. |
+| `empty_matches_every_sequence` | The empty sequence matches every sequence type. |
+| `Merkle.nodeHash_perm` | The order of a node's edges cannot change its hash. |
+| `Delta.make?_exact` | Stored differences always rebuild exactly the node they stand for. |
+| `Graph.mem_ofList` | Building a graph neither loses nor adds triples. |
+| `Graph.mem_find` | A lookup returns exactly the triples that fit its pattern. |
+| `Stored.mem_lookup` | Each question the solver asks returns exactly the stored facts that fit. |
+| `Fixpoint.solve` | The stored facts and the result together contain exactly the facts that are `Derivable`. This is part of the solver's return type. |
 
-`current.pudding` holds the current state and its commit ID. Loading it never
-opens a commit file, so its cost does not depend on the length of the history.
-Each commit has its own file in `history/`, which never changes. The file
-links to its parent and holds a reverse diff: the removed roots with their old
-positions, and the number of added roots. The added roots are always last in
-the newer state, so they do not need to be stored again.
+The Datalog search does not need to be trusted. Each fact is checked before it
+is added, and a final check confirms that none are missing.
 
-An old version is only rebuilt when it is needed, by stepping back one commit
-at a time from the current state. This takes longer the further back the
-version is. A commit needs older history only if its base is not the current
-commit. Commit IDs cover the reverse diff and a hash of the forward change.
-Stepping back checks both. Loading the current state does not check it
-against its commit.
+These parts are tested, but not proved:
 
-Values are deduplicated within each file, but not across files. Replacing many
-rows therefore stores all of the old rows again in that commit.
+- reading and writing the file, crash recovery and the hash index
+- hash trees, commits, pointers and conflict checks
+- loading a view's objects and triples from the file
+- turning Lean types into patterns, and encoding and decoding values
+- turning Datalog into lookups, and SQL
+- whether the Datalog search always finishes
 
-Writers supply a base commit. The history layer takes a lock, checks for
-conflicts, saves the new commit file, and then atomically replaces
-`current.pudding`. A process crash between those steps leaves an unused commit
-file. There is no `fsync`, so this does not cover power loss. If
-`current.pudding` is missing and there is more than one commit file, loading
-fails instead of starting over. The current state must fit in memory.
-See the [database service guide](pudding-db/README.md) for socket access,
-merge semantics, SQL-style queries, Datalog, and execution plans.
-
-Constructor and argument names are part of the data. Renaming one, or changing
-a field's structure, means older values no longer match the new type. They stay
-in the database, and the query skips them without an error. There is no
-migration system in this prototype. Files in the older
-`PUDDING-DB 1` and `PUDDING-DB 2` formats are rejected and left unchanged. So is the older `history.pudding` file.
-If one contains only imported pages, move it
-aside and run `lake exe pudding import`. Plugin data and pages written directly
-to the database are not converted.
+Equal values have equal hashes. The reverse cannot be proved, because it
+assumes that SHA-256 has no collisions. Writes compare the contents whenever a
+hash already exists, so a collision between stored nodes is an error. Queries
+compare hashes. We also have to trust the C code, Lean's compiler and runtime,
+and the operating system. `lake test` builds all the proofs.
 
 ## Serve the docs site
 
@@ -169,9 +196,8 @@ Stop the foreground server with Ctrl-C.
 | `index.md.tpl`, `guides/*.md.tpl` | Markdown templates. A page keeps its relative path and gets an `.html` extension. Plain `.md` pages also work. |
 | `site.yml` | Optional YAML mapping. Templates interpolate scalar values such as `{{ site.title }}` during import. |
 | `static/assets/` | Source media. Files under `static/` are copied into the published site, so `static/assets/photo.jpg` is available as `assets/photo.jpg`. |
-| `.pudding/site.pudding` | Optional `PUDDING-DB 3` snapshot used to seed the initial revision. |
-| `.pudding/current.pudding` | Current site pages and plugin objects, with the current commit ID. |
-| `.pudding/history/` | One file per commit, each with a reverse diff. Back this up together with `current.pudding`. |
+| `.pudding/store.pudding` | Every version of the site's pages, plugin objects and pointers. Back this up. |
+| `.pudding/store.pudding.index` | Helps writers find stored values. It is rebuilt if needed. |
 | `dist/` | Gitignored generated HTML and static assets. Each successful build replaces this directory, dropping obsolete outputs. |
 
 ## Typed HTML and Markdown interchange
@@ -197,6 +223,7 @@ def hello : Pudding.Page :=
 | `lake exe pudding api` | Write the public site response to standard output as JSON. |
 | `lake exe pudding ui [response.json]` | Render a response from a file or standard input to `dist/`. |
 | `lake exe pudding import` | Refresh the database from the site's Markdown files. Deleted sources drop out. DB-authored pages at other routes and values in other scopes are retained. |
+| `lake exe pudding migrate` | Convert a version 3 database, checking every version first. |
 | `lake exe pudding render` | Render stored pages to HTML and copy static assets. Works with the Markdown sources and YAML removed. |
 | `lake exe pudding export ../exported-docs` | Write page bodies as plain Markdown into a new directory, preserving relative paths. Use a destination outside the site to keep exports out of future imports. |
 
