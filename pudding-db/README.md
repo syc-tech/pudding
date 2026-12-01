@@ -1,0 +1,135 @@
+# Running the database
+
+From the site directory, run `lake exe pudding-db`. The database listens on
+`127.0.0.1:55432`. Set `PUDDING_DB_LISTEN_PORT` to choose another port.
+The CMS still runs with `lake exe pudding`. By default it opens the same
+history file directly. To use the socket, set `PUDDING_DB_PORT` and
+`PUDDING_DB_TOKEN_FILE` in the CMS process. An unavailable configured service
+causes the operation to fail.
+
+Provision accounts from the site directory with `lake exe pudding user add owner admin`.
+Database login and the CMS token endpoint issue the same short-lived bearer
+tokens. Put an administrator token in an owner-readable file for a CMS socket
+connection. The client reads the file on every request, so callers can replace
+an expired token. A remote CMS commit records the identity of that credential.
+Readers and editors can query objects in the `public` scope. Only
+administrators can check out every scope and submit raw transactions. Revocation and role
+changes also apply to the socket. Credentials stay outside commit history.
+The socket is intended for local use and has no transport encryption.
+
+## Lean query client
+
+```lean
+import PuddingDB.Client
+
+structure Person where
+  id : Nat
+  name : String
+  age : Nat
+  deriving PuddingDB.Encode, PuddingDB.Decode
+
+def everyone (conn : PuddingDB.Connection) : IO (Array Person) :=
+  conn.find Person
+
+def olderThan (conn : PuddingDB.Connection) (age : Nat) : IO Lean.Json := do
+  let db := conn.bindType "people" Person
+  db.query "select .name, .age from people where .age > $min order by .id"
+    (Lean.Json.mkObj [("min", Lean.toJson age)])
+```
+
+Construct a connection with `{ port := 55432, tokenFile := "/path/to/token" }`.
+`conn.find Person` is the main way to query. Lean turns the type into a
+structural pattern, the server matches every visible object against it, and
+the client decodes the results. Patterns are sent with each query and are never
+stored.
+
+SQL and Datalog are alternatives that use the same patterns to choose their
+rows. Bind each name to a Lean type on the client. For example,
+`conn.bindType "List Person" (List Person)` supports
+`select * from List Person`. An unbound name is an error. If no visible
+object matches, the query returns no rows.
+
+SELECT supports whole objects, projected field paths, AND comparisons, named
+JSON parameters, and one ascending or descending sort key. Use parameters
+for strings and structured data. Results contain rows and the commit ID.
+Pass `(commit := some id)` to repeat a read at the same revision.
+`(mode := .explain)` returns the planned match, filters, sort and projection.
+`(mode := .analyze)` executes the plan and adds matched (`scanned`) and returned counts
+and elapsed nanoseconds. Field access and comparisons are checked on the
+stored values at execution time. Ordered comparisons require two
+integers or two strings. The planner matches every visible object.
+
+## Datalog
+
+Pass a `PuddingDB.Datalog.Program` to `conn.datalog`. Each source names a
+bound alias and selects field paths in tuple order. A string beginning with
+`$` followed by a name represents a variable. Other terms are JSON constants.
+With `Edge` bound to a type with fields `.src` and `.dst`, this program computes reachability:
+
+```json
+{
+  "sources": [{"relation":"edge","type":"Edge","fields":[".src",".dst"]}],
+  "rules": [
+    {"head":{"relation":"reach","terms":["$x","$y"]},
+     "body":[{"relation":"edge","terms":["$x","$y"]}]},
+    {"head":{"relation":"reach","terms":["$x","$z"]},
+     "body":[{"relation":"reach","terms":["$x","$y"]},
+             {"relation":"edge","terms":["$y","$z"]}]}
+  ],
+  "output":"reach"
+}
+```
+
+Rules are positive and range-restricted. Evaluation deduplicates tuples and
+continues until no new facts appear. Results have no defined order. Explain
+shows the planned join order. Analyze also reports fixed-point rounds, tuple
+comparisons and elapsed time. Evaluation stops with an error if a join exceeds
+the work or intermediate-size limits.
+
+## Wire protocol and commits
+
+Send one UTF-8 JSON request per TCP connection, preceded by its four-byte
+unsigned length in network byte order. The reply uses the same framing.
+The maximum frame size is 16 MiB, and JSON can be nested up to 1,024 levels.
+Available operations include
+
+| Request fields | Result |
+| --- | --- |
+| `op: "login", login, password` | Bearer token |
+| `op: "read", token, commit?` | Checkout with id, parent, submitted base, author, message and the roots of each scope (in `changes`) |
+| `op: "public", token, commit?` | Roots of the `public` scope (in `values`) and revision ID |
+| `op: "commit", token, transaction` | New head ID or a structured rejection |
+| `op: "query", token, language, spec, params?, aliases?, mode?, commit?` | Results and revision ID. `language` is `type`, `sql` or `datalog`. For `type`, `spec` is the pattern. |
+
+Values use JSON strings, integers, booleans and arrays. A constructor is an
+object such as `{"Person.mk": {"id": 1, "name": "Ann"}}`. `aliases` is a list
+of `[name, pattern]` pairs.
+
+A transaction supplies a base ID, a message, and a list of
+`{scope, add, remove}` changes. Each scope can appear once. `add` and `remove`
+are lists of root values, and both are required, even when empty. Only
+differences from the base count as edits. Additions merge with concurrent
+commits. Removing a root that a concurrent commit has already removed is a
+conflict, unless both edits have the same result. A replacement removes the old
+value and adds the new one, so competing replacements conflict. A conflict
+rejects the whole transaction with `error: "conflict"` and puts the current
+head and the conflicting scopes in `detail`. The database does not know about
+application keys, so it can't detect two additions with the same ID. Set
+`strict: true` to require the base to equal HEAD. The CMS uses strict commits because plugins can read many
+objects before writing. A no-op returns the current head.
+
+Each commit stores only the root values it added and removed, along with its
+parent, submitted base, author and message.
+The commit ID is a SHA-256 digest. The single linear history lives in
+`.pudding/history.pudding`; an existing `.pudding/site.pudding` in the
+current format seeds a new history. Publication uses an OS lock and atomic
+rename. The implementation currently reloads and rewrites the archive and provides no power-loss fsync
+guarantee, persistent indexes, or named branches. Reading replays every commit.
+
+From the repository root, exercise concurrent clients, restart persistence,
+authorization, SQL and recursive Datalog with:
+
+```sh
+lake build pudding pudding-db
+lake env python3 tests/db_socket.py
+```

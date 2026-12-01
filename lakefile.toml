@@ -1,0 +1,47 @@
+name = "pudding"
+version = "0.1.0"
+defaultTargets = ["PuddingDB", "PuddingCore"]
+testDriver = "dbTests"
+
+[[lean_lib]]
+name = "PuddingDB"
+srcDir = "pudding-db"
+
+[[lean_lib]]
+name = "PuddingCore"
+srcDir = "core"
+
+[[require]]
+name = "MD4Lean"
+git = "https://github.com/acmepjz/md4lean.git"
+rev = "1651a1ae9f51979811c934203503a2c383c79d3e"
+
+[[require]]
+name = "L4YAML"
+git = "https://github.com/nasa-jpl/L4YAML.git"
+rev = "d5cf364dd623863b4c4ccae06bb6753e2c12df72"
+
+[[lean_exe]]
+name = "dbTests"
+root = "DBTests"
+srcDir = "tests"
+
+[[lean_exe]]
+name = "pudding"
+root = "PuddingMain"
+srcDir = "core"
+
+[[require]]
+name = "jose"
+git = "https://github.com/paulbutcher/lean-jose"
+rev = "f7ae945bca936381a0385b52278f98774a8715f0"
+
+[[require]]
+name = "lean-libcrypto"
+git = "https://github.com/paulbutcher/lean-libcrypto"
+rev = "150cad7ae2e0f9ea0241b4320b0fb6ad5e76716b"
+
+[[lean_exe]]
+name = "pudding-db"
+root = "DatabaseMain"
+srcDir = "pudding-db"

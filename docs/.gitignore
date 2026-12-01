@@ -1,0 +1,5 @@
+/.lake/
+/.pudding/
+/dist/
+/.pudding-render/
+/.pudding-render.lock

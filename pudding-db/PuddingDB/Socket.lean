@@ -1,0 +1,103 @@
+import PuddingDB.History
+import PuddingDB.Wire
+import Std.Async.TCP
+import Std.Async.Timer
+import Std.Sync.Semaphore
+
+namespace PuddingDB.Socket
+open Std Async Lean History
+
+/-- Frames are a four-byte unsigned big-endian length followed by one UTF-8 JSON object. -/
+def maxFrame := 16 * 1024 * 1024
+
+private def receiveExactly (c : TCP.Socket.Client) (size : Nat) : Async ByteArray := do
+  let mut bytes := ByteArray.empty
+  let deadline := (← IO.monoMsNow) + 15000
+  while bytes.size < size do
+    let remaining := deadline - (← IO.monoMsNow)
+    if remaining == 0 then throw (IO.userError "Frame timeout")
+    let chunk ← Selectable.one #[
+      .case (c.recvSelector (min 65536 (size - bytes.size)).toUInt64) pure,
+      .case (← Selector.sleep (.ofNat remaining)) (fun _ => pure none)]
+    let some chunk := chunk | throw (IO.userError "Incomplete frame")
+    if chunk.isEmpty then throw (IO.userError "Incomplete frame")
+    bytes := bytes ++ chunk
+  return bytes
+
+def readFrame (c : TCP.Socket.Client) : Async Json := do
+  let header ← receiveExactly c 4
+  let n := header.foldl (init := 0) fun acc b => acc * 256 + b.toNat
+  unless n > 0 && n ≤ maxFrame do throw (IO.userError "Invalid frame length")
+  let some s := String.fromUTF8? (← receiveExactly c n) | throw (IO.userError "Expected UTF-8")
+  let .ok json := Wire.parseJson s | throw (IO.userError "Expected JSON")
+  return json
+
+def writeFrame (c : TCP.Socket.Client) (j : Json) : Async Unit := do
+  let data := j.compress.toUTF8
+  let n := data.size
+  unless n ≤ maxFrame do throw (IO.userError "Frame exceeds size limit")
+  let header := ByteArray.mk (#[24, 16, 8, 0].map fun shift => (n >>> shift).toUInt8)
+  c.sendAll #[header, data]
+
+def call (port : UInt16) (request : Json) : IO Json := Async.block do
+  let c ← TCP.Socket.Client.mk
+  c.connect (.v4 ⟨.ofParts 127 0 0 1, port⟩)
+  writeFrame c request
+  readFrame c
+
+def serve (port : UInt16) (handler : Json → IO Json) : IO Unit := Async.block do
+  let listener ← TCP.Socket.Server.mk
+  listener.bind (.v4 ⟨.ofParts 127 0 0 1, port⟩)
+  listener.listen 64
+  let slots ← Semaphore.new 32
+  IO.println s!"Pudding DB listening on {← listener.getSockName}"
+  (← IO.getStdout).flush
+  repeat
+    await (← slots.acquire)
+    let client ← listener.accept
+    background (prio := .dedicated) do
+      try
+        let reply ← handler (← readFrame client)
+        writeFrame client reply
+      catch _ =>
+        -- The parentheses keep the following `finally` attached to the outer `try`.
+        (try writeFrame client (Json.mkObj [("error", "request_failed")]) catch _ => pure ())
+      finally slots.release
+
+structure Checkout where
+  id : String
+  parent : Option String
+  base : Option String
+  author : String
+  message : String
+  changes : Array Change
+  deriving ToJson, FromJson
+
+structure Client where
+  port : UInt16
+  tokenFile : System.FilePath
+
+def Client.request (c : Client) (fields : List (String × Json)) : IO Json := do
+  let token := (← IO.FS.readFile c.tokenFile).trimAscii.toString
+  call c.port (Json.mkObj (("token", toJson token) :: fields))
+
+def Client.checkout (c : Client) : IO Checkout := do
+  let j ← c.request [("op", "read")]
+  if let .ok e := j.getObjValAs? String "error" then throw (IO.userError s!"Database checkout failed: {e}")
+  IO.ofExcept (j.getObjValAs? Checkout "commit")
+
+def Client.commit (c : Client) (tx : Transaction) : IO (Except String String) := do
+  let j ← c.request [("op", "commit"), ("transaction", toJson tx)]
+  if let .ok e := j.getObjValAs? String "error" then
+    return .error s!"Database commit refused: {e} {(j.getObjVal? "detail").toOption.map Json.compress |>.getD ""}"
+  return j.getObjValAs? String "id"
+
+/-- Explicit configuration. A failed remote checkout must never fall back to a local write. -/
+def configured : IO (Option Client) := do
+  let some port ← IO.getEnv "PUDDING_DB_PORT" | return none
+  let some n := port.toNat? | throw (IO.userError "Invalid PUDDING_DB_PORT")
+  unless n > 0 && n ≤ 65535 do throw (IO.userError "Invalid PUDDING_DB_PORT")
+  let some file ← IO.getEnv "PUDDING_DB_TOKEN_FILE" | throw (IO.userError "Set PUDDING_DB_TOKEN_FILE")
+  return some ⟨n.toUInt16, file⟩
+
+end PuddingDB.Socket

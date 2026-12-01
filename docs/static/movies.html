@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Edit movie titles · Pudding</title>
+  <style>
+    :root { font: 100%/1.5 system-ui, sans-serif; color: #24271f; background: #f8f8f4 }
+    main { max-width: 34rem; margin: 8vh auto; padding: 0 1.25rem }
+    a { color: #34583f } h1 { font: 2.5rem/1.15 Georgia, serif; margin: 1.25rem 0 }
+    form { display: grid; gap: 1rem; background: white; border: 1px solid #d9ddcf; padding: 1.5rem }
+    label { display: grid; gap: .3rem } select, input, button { font: inherit; padding: .5rem }
+    button { justify-self: start; background: #34583f; color: white; border: 0; padding: .55rem 1rem }
+    [hidden] { display: none } output { overflow-wrap: anywhere }
+  </style>
+  <script type="module" src="/movies.js"></script>
+</head>
+<body><main>
+  <a href="/">Pudding docs</a> · <a href="/account">Account / sign in</a>
+  <h1>Edit movie titles</h1>
+  <form>
+    <label>Movie in the screening collection <select id="movie" required></select></label>
+    <p>Current title <strong id="current"></strong></p>
+    <label id="sourceField" hidden>Title source
+      <select id="source"><option value="existing">Select an existing title</option><option value="create">Create a title</option></select>
+    </label>
+    <label id="existingField" hidden>Existing title <select id="existing"></select></label>
+    <label id="createField" hidden>New title <input id="create" type="text"></label>
+    <button id="save" disabled>Save title</button>
+    <output id="status" aria-live="polite"></output>
+  </form>
+</main></body>
+</html>
