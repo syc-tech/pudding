@@ -386,10 +386,24 @@ to their strings each changed exactly one line. Given a copy of the
 branch), `lake exe yamlTests DIR` checks that every input prints back exactly
 and that every input read fully matches the suite's expected JSON.
 
+`LeanFormat` reads Lean files with Lean's own parser and the file's imports.
+A syntax node is a constructor named by its kind, such as
+`Lean.Parser.Command.theorem`, so queries can find declarations, and the layout
+is the whitespace and comments around each token. Only commands that change
+what later commands can parse, such as `open` and `notation`, are elaborated.
+Parsing needs the imports, which is IO, so Lean cannot prove the format laws
+here; the same checks run when files are read and written instead. Each file
+is read by `pudding-lean` in a process of its own, because loaded imports are
+only freed when a process ends. Of this project's 75 Lean files, 73 are read as
+trees (the other two belong to the `docs` project), taking about 0.9 seconds
+each, and renaming a name was written back in 72 of them. `lake exe leanTests
+[FILES]` runs this check.
+
 `lake exe pudding files sync [DIR]` keeps a directory and the database in
 step, like a Git working copy. Each text file is a pointer in the `files`
-scope, named by its path: Markdown and YAML files are stored as their trees
-with their layout, and other text files as one string. A sync commits the files changed
+scope, named by its path: Markdown, YAML and Lean files are stored as their
+trees with their layout, and other text files as one string. A file that
+prints the same as its stored version is not parsed again. A sync commits the files changed
 on disk since the last sync, merged with changes made in the database
 meanwhile, then writes the database's changes to disk. A file changed in both
 places is a conflict, and neither copy is overwritten. Hidden files, `dist`,

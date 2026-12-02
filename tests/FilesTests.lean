@@ -34,9 +34,40 @@ private def markDone (root : System.FilePath) (path : String) : IO Unit := do
 /-- An application replaces a whole text file. -/
 private def replaceText (root : System.FilePath) (path text : String) : IO Unit := do
   let head ← Version.current root
-  let tx : Transaction := { base := head.id, message := "Edit", changes := #[], moves := some #[(⟨Files.scope, path, some (Files.text.read text)⟩ : Move)] }
+  let tx : Transaction := { base := head.id, message := "Edit", changes := #[], moves := some #[(⟨Files.scope, path, some (← Files.text.read "." path text)⟩ : Move)] }
   let .ok _ ← publish root "app" tx
     | throw (IO.userError "the app's commit was refused")
+
+/-- Rename every use of a name in a syntax tree. -/
+partial def rename (old new : String) : Value → Value
+  | .ctor "Lean.ident" #[("name", .str n)] => .ctor "Lean.ident" #[("name", .str (if n == old then new else n))]
+  | .ctor k args => .ctor k (args.map fun (a, v) => (a, rename old new v))
+  | .seq xs => .seq (xs.map (rename old new))
+  | v => v
+
+partial def kinds : Value → Array String
+  | .ctor k args => #[k] ++ args.foldl (fun acc (_, v) => acc ++ kinds v) #[]
+  | .seq xs => xs.foldl (fun acc v => acc ++ kinds v) #[]
+  | _ => #[]
+
+/-- A Lean file is stored as its syntax tree; renaming a definition in the database renames it on disk. -/
+def leanFiles (root site : System.FilePath) : IO Unit := do
+  let source := "/-- The answer. -/\ndef answer := 42\n\n-- Checked by `rfl`.\ntheorem answer_eq : answer = 42 := rfl\n"
+  IO.FS.writeFile (site / "Answer.lean") source
+  discard <| Files.sync root site "me"
+  let head ← Version.current root
+  let some t ← head.pointer? Files.scope "Answer.lean" | throw (IO.userError "not stored")
+  check ((kinds t.value).contains "Lean.Parser.Command.theorem") s!"stored as a syntax tree: {(kinds t.value).take 5}"
+  check t.layout.isSome "with its layout"
+  let renamed := rename "answer" "result" t.value
+  let move : Move := ⟨Files.scope, "Answer.lean", some { t with value := renamed }⟩
+  let tx : Transaction := { base := head.id, message := "Rename", changes := #[], moves := some #[move] }
+  let .ok _ ← publish root "app" tx | throw (IO.userError "refused")
+  let r ← Files.sync root site "me"
+  check (r.written == #["Answer.lean"]) s!"written: {repr r}"
+  check ((← IO.FS.readFile (site / "Answer.lean")) ==
+    "/-- The answer. -/\ndef result := 42\n\n-- Checked by `rfl`.\ntheorem answer_eq : result = 42 := rfl\n")
+    s!"renamed on disk: {← IO.FS.readFile (site / "Answer.lean")}"
 
 /-- Through the server: register the rule as data, query `Todo`s, write one back, sync to disk. -/
 def serverTranslates (root site : System.FilePath) : IO Unit := do
@@ -98,7 +129,7 @@ def main : IO Unit := IO.FS.withTempDir fun root => do
   check (stored.size == 4 && stored.contains "guides/start.md") "four files are stored"
   check (((stored.get? "site.yml").map (·.value)) == some (.ctor "Yaml.map" #[("pages", .seq #[.str "index"]), ("title", .str "Pudding")]))
     "a YAML file is stored as its value"
-  check ((stored.get? "todo.md").map (·.value) == some (Files.markdown.read todo).value)
+  check ((stored.get? "todo.md").map (·.value) == some (← Files.markdown.read site "todo.md" todo).value)
     "a Markdown file is stored as its blocks"
 
   -- Nothing changed, so nothing is committed.
@@ -119,7 +150,7 @@ def main : IO Unit := IO.FS.withTempDir fun root => do
   check (r.committed.isSome && r.written == #["notes.txt"]) s!"edits in both places merge: {repr r}"
   check ((← IO.FS.readFile (site / "notes.txt")) == "changed in the app\n") "the app's edit reaches the disk"
   check (((← Files.pointersOf (← Version.current root)).get? "guides/start.md").map (·.value) ==
-    some (Files.markdown.read "Start *here*, then go on.\n").value) "the disk edit reaches the database"
+    some (← Files.markdown.read site "" "Start *here*, then go on.\n").value) "the disk edit reaches the database"
 
   -- The same file changed in both places is a conflict: nothing is overwritten.
   IO.FS.writeFile (site / "notes.txt") "changed on disk\n"
@@ -152,4 +183,5 @@ def main : IO Unit := IO.FS.withTempDir fun root => do
   discard <| Files.sync root copy "me"
   check ((← IO.FS.readFile (copy / "todo.md")) == (← IO.FS.readFile (site / "todo.md"))) "checkout is exact"
   serverTranslates root site
+  leanFiles root site
   IO.println "files tests passed"
