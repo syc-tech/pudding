@@ -21,6 +21,19 @@ def pointerOf (id : String) : String := "row/" ++ id
 def validId (s : String) : Bool :=
   !s.isEmpty && s.length ≤ 64 && s.all fun c => c.isAlphanum || c == '-' || c == '_'
 
+/-- A notebook's name: `NAME` for the whole site's, or `SPACE/NAME` in a user's or group's namespace. -/
+def validNotebook (s : String) : Bool :=
+  match s.splitOn "/" with
+  | [name] => validId name
+  | [space, name] => Auth.validName space && validId name
+  | _ => false
+
+/-- The namespace a notebook belongs to, or "" for the whole site's. -/
+def notebookSpace (s : String) : String :=
+  match s.splitOn "/" with
+  | [space, _] => space
+  | _ => ""
+
 structure LiveRow where
   parent : String
   rank : List Nat
@@ -330,9 +343,20 @@ def checkPage (root : System.FilePath) (space page : String) : IO (Option String
     if taken || Auth.reservedNames.contains page then return some s!"/{page} is a user's or group's namespace."
   return none
 
+/-- Forget members who can no longer open the notebook, such as someone who left its group, so sharing does
+not wait for them. If they come back and edit, they take part again. -/
+def dropLeavers (root : System.FilePath) (room : Room) : IO Room := do
+  let mut kept := #[]
+  for m in room.members do
+    if ← Auth.canOpen root m.1 room.notebook then kept := kept.push m
+  if kept.size == room.members.size then return room
+  let p := room.proposal.map fun p => { p with approvals := p.approvals.filter fun a => kept.any (·.1 == a) }
+  let room := { room with members := kept, proposal := p, metaDirty := true }
+  return { room with events := room.events.push (sharingEvent room) }
+
 /-- Act on sharing as a user. When every member has approved the same content, the page is published. -/
 def share (root : System.FilePath) (room : Room) (user : String × String) (action : ShareAction) : IO (Room × Option String) := do
-  let mut room := room
+  let mut room ← dropLeavers root room
   match action, room.proposal with
   | .propose .., some _ => return (room, some "A proposal to share is already open.")
   | .propose space page row, none =>

@@ -306,6 +306,18 @@ def canPublish (root : System.FilePath) (userId space : String) : IO Bool := do
   unless a.user.enabled do return false
   return (← namespaces root a.user).contains space
 
+/-- Whether a user may open a notebook. A notebook named `SPACE/NAME` belongs to a user's or group's
+namespace, and only that user, the group's members and administrators may open it. Any other notebook is
+the whole site's. -/
+def canOpen (root : System.FilePath) (userId notebook : String) : IO Bool := do
+  let s ← load root
+  let some a := s.accounts.find? (·.user.id == userId) | return false
+  unless a.user.enabled do return false
+  match notebook.splitOn "/" with
+  | [_] => return true
+  | [space, _] => return a.user.role == .admin || (← namespaces root a.user).contains space
+  | _ => return false
+
 /-- Exchange a valid token for a new one that lasts another ten minutes. The old one stops working, so a
 client that keeps refreshing stays signed in without its password. -/
 def refresh (root : System.FilePath) (p : Principal) : IO (Option String) := withSiteWriter root do

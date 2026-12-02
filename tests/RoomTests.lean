@@ -203,6 +203,26 @@ def main : IO Unit := IO.FS.withTempDir fun root => do
   check (problem.isNone && room.published.isEmpty) s!"Bo took it down: {problem}"
   let gone ← Room.publicPages root
   check (!(gone.any (·.path == "ada/euler.html"))) "no longer on the site"
+  -- A notebook in a group's namespace: only members open it, and someone who leaves stops blocking a share.
+  check (Room.validNotebook "club/plans" && !Room.validNotebook "a/b/c" && !Room.validNotebook "Club/plans") "notebook names"
+  check (← Auth.canOpen root ada.id "club/plans") "Ada is in the club"
+  check (!(← Auth.canOpen root stranger.id "club/plans")) "Cy is not"
+  check (← Auth.canOpen root stranger.id "ideas") "everyone opens the site's notebooks"
+  check (← Auth.canOpen root admin.id "club/plans") "administrators open every notebook"
+  let mut club ← Room.load root "club/plans"
+  club := Room.submit club 60 { site := 1, seq := 1, changes := #[{ kind := some (.add { id := "a", parent := "", rank := #[1] }) }] } adaU
+  club := Room.submit club 61 { site := 2, seq := 1, changes := #[{ kind := some (.text { row := "a", edits := Wire.ofEdits (Text.typeAt [] 2 0 "Plans") }) }] } boU
+  let (c1, problem) ← Room.share root club boU (.propose "club" "plans" "")
+  club := c1
+  check (problem.isNone && club.proposal.isSome) s!"Bo proposes: {problem}"
+  check ((← Auth.changeGroup root boP "club" (.remove "ada")).isOk) "Ada leaves the club"
+  let (c2, problem) ← Room.share root club boU .approve
+  club := c2
+  check problem.isNone s!"approve: {problem}"
+  check (club.members.map (·.2) == #["bo"] && club.proposal.isNone) "Ada no longer blocks the share, so it is published"
+  check ((← Room.publicPages root).any (·.path == "club/plans.html")) "/club/plans is public"
+  club ← Room.save club "editor"
+  check ((← Room.load root "club/plans").rows.contains "a") "a group notebook is saved in its own scope"
   -- Removing a row removes the rows below it.
   room := Room.submit room 50 { site := 1, seq := 11, changes := #[{ kind := some (.remove "intro") }] }
   check room.rows.isEmpty "removed with its children"

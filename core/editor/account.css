@@ -68,3 +68,5 @@ form.inline input { flex: 1; }
 .links.pages li { display: flex; align-items: center; gap: .5rem; }
 .links.pages li > a { flex: 1; }
 .links.pages form { display: block; }
+.pair { display: flex; gap: .5rem; }
+.pair select { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: .55rem .5rem; max-width: 55%; }

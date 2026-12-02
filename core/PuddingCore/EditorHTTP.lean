@@ -34,7 +34,7 @@ def roomsChanged : IO Std.Notify := return (← sharedState).2
 
 def nowMs : IO Nat := return (← IO.monoMsNow)
 
-def validNotebook (s : String) : Bool := Room.validId s
+def validNotebook (s : String) : Bool := Room.validNotebook s
 
 /-- The room for a notebook, loading it if it is not open. -/
 def withRoom (root : System.FilePath) (notebook : String) (f : Room.Room → IO (Room.Room × α)) : IO α := do
@@ -93,51 +93,25 @@ def readBytes (body : Body.Stream) (limit : Nat) : ContextAsync (Option ByteArra
     bytes := bytes ++ chunk.data
   return some bytes
 
-def endpoint (root : System.FilePath) : Endpoint := fun parts req => do
-  match parts.toList with
-  | ["_pudding", file] =>
-    let some (_, mime, body) := assets.find? (·.1 == file) | return none
-    -- A versioned address never changes, so it can be kept; others are checked again each time.
-    let cache := if (req.line.uri.query.get "v").isSome then "public, max-age=31536000, immutable" else "no-cache"
-    return some (← ((Response.ok.header! "Content-Type" mime).header! "Cache-Control" cache).fromBytes body.toUTF8)
-  | ["_pudding", "fonts", file] =>
-    let some (_, body) := EditorAssets.fonts.find? (·.1 == file) | return none
-    return some (← ((Response.ok.header! "Content-Type" "font/woff2").header! "Cache-Control" "public, max-age=86400").fromBytes (Base64.decode body))
-  | ["editor"] =>
-    -- The notebooks, and a way to start one.
-    let some _ ← requestPrincipal root req
-      | return some (← ((Response.withStatus .seeOther).header! "Location" "/account?next=/editor").text "")
-    let head ← PuddingDB.History.Version.current root
-    let names ← match head.log, head.commit with
-      | some log, some commit => do
-        pure <| (← PuddingDB.Repo.scopes log commit).filterMap fun s =>
-          if s.startsWith "notes/" then some (s.drop 6).toString else none
-      | _, _ => pure #[]
-    let items := String.join (names.toList.map fun n =>
-      s!"<li><a href=\"/editor/{escHtml n}\">{escHtml n}<span>Open the notebook</span></a></li>")
-    return some (← Response.ok.html (accountLayout "Notebooks" (signedIn := true) <|
-      "<h1>Notebooks</h1><p class=\"lede\">Outlines of Markdown, math and diagrams that you can edit together.</p>" ++
-      (if names.isEmpty then "<p class=\"hint\">There are no notebooks yet. Start one below.</p>" else "<ul class=\"links\">" ++ items ++ "</ul>") ++
-      "<form onsubmit=\"location.href='/editor/'+encodeURIComponent(this.name.value);return false\">" ++
-      "<div class=\"field\"><label for=\"name\">New notebook</label>" ++
-      "<input id=\"name\" name=\"name\" pattern=\"[A-Za-z0-9_-]+\" maxlength=\"64\" placeholder=\"my-notes\" aria-describedby=\"name-hint\" required>" ++
-      "<span class=\"hint\" id=\"name-hint\">Letters, digits, hyphens and underscores.</span></div>" ++
-      "<button class=\"primary\">Start writing</button></form>"))
-  | ["editor", notebook] =>
-    unless validNotebook notebook do return some (← Response.notFound.text "No such notebook")
-    return some (← Response.ok.html (page notebook))
-  | ["api", "editor", "namespaces"] =>
-    -- Where the signed-in user may publish: their own namespace, their groups', and "" (global) for admins.
-    let some p ← requestPrincipal root req | return some (← Response.unauthorized.text "Sign in required")
-    return some (← Response.ok.json (Lean.toJson (← Auth.namespaces root p.user)).compress)
-  | ["api", "editor", notebook, action] =>
+def editorPage (root : System.FilePath) (req : Request Body.Stream) (notebook : String) : ContextAsync (Option (Response Body.Any)) := do
+  unless validNotebook notebook do return some (← Response.notFound.text "No such notebook")
+  let some p ← requestPrincipal root req
+    | return some (← ((Response.withStatus .seeOther).header! "Location" s!"/account?next=/editor/{notebook}").text "")
+  unless ← Auth.canOpen root p.user.id notebook do return some (← Response.notFound.text "No such notebook")
+  return some (← Response.ok.html (page notebook))
+
+def notebookApi (root : System.FilePath) (req : Request Body.Stream) (notebook action : String) : ContextAsync (Option (Response Body.Any)) := do
     unless validNotebook notebook do return some (← Response.notFound.text "No such notebook")
     let some p ← requestPrincipal root req | return some (← Response.unauthorized.text "Sign in required")
+    -- A notebook in a namespace is hidden from everyone else, so it looks like there is no such notebook.
+    unless ← Auth.canOpen root p.user.id notebook do return some (← Response.notFound.text "No such notebook")
     match action, req.line.method with
     | "events", .get =>
       let site ← withRoom root notebook fun room =>
         pure ({ room with nextSite := room.nextSite + 1 }, room.nextSite)
       (← openRooms).atomically (modify fun st => { st with owners := st.owners.insert (notebook, site) p.user.id })
+      -- People may have left the notebook's group since it was last open.
+      withRoom root notebook fun room => do pure (← Room.dropLeavers root room, ())
       -- Pages may have been taken down elsewhere, such as from the account page.
       let live := (← Room.publicPages root).map (·.path)
       withRoom root notebook fun room =>
@@ -197,6 +171,56 @@ def endpoint (root : System.FilePath) : Endpoint := fun parts req => do
       let body := (Protobuf.encode msg).toOption.getD .empty
       return some (← (Response.ok.header! "Content-Type" "application/x-protobuf").fromBytes body)
     | _, _ => return some (← (Response.withStatus .methodNotAllowed).text "Not allowed")
+
+
+def endpoint (root : System.FilePath) : Endpoint := fun parts req => do
+  match parts.toList with
+  | ["_pudding", file] =>
+    let some (_, mime, body) := assets.find? (·.1 == file) | return none
+    -- A versioned address never changes, so it can be kept; others are checked again each time.
+    let cache := if (req.line.uri.query.get "v").isSome then "public, max-age=31536000, immutable" else "no-cache"
+    return some (← ((Response.ok.header! "Content-Type" mime).header! "Cache-Control" cache).fromBytes body.toUTF8)
+  | ["_pudding", "fonts", file] =>
+    let some (_, body) := EditorAssets.fonts.find? (·.1 == file) | return none
+    return some (← ((Response.ok.header! "Content-Type" "font/woff2").header! "Cache-Control" "public, max-age=86400").fromBytes (Base64.decode body))
+  | ["editor"] =>
+    -- The notebooks this user can open, and a way to start one.
+    let some p ← requestPrincipal root req
+      | return some (← ((Response.withStatus .seeOther).header! "Location" "/account?next=/editor").text "")
+    let head ← PuddingDB.History.Version.current root
+    let all ← match head.log, head.commit with
+      | some log, some commit => do
+        pure <| (← PuddingDB.Repo.scopes log commit).filterMap fun s =>
+          if s.startsWith "notes/" then some (s.drop 6).toString else none
+      | _, _ => pure #[]
+    let mut open_ := #[]
+    for n in all do
+      if validNotebook n && (← Auth.canOpen root p.user.id n) then open_ := open_.push n
+    let names := open_.qsort fun a b => Room.notebookSpace a < Room.notebookSpace b || (Room.notebookSpace a == Room.notebookSpace b && a < b)
+    let items := String.join (names.toList.map fun n =>
+      let space := Room.notebookSpace n
+      s!"<li><a href=\"/editor/{escHtml n}\">{escHtml n}<span>" ++
+        (if space.isEmpty then "Everyone on this site" else s!"Only /{escHtml space}") ++ "</span></a></li>")
+    let spaces := (← Auth.namespaces root p.user).filter (!·.isEmpty)
+    let options := String.join (spaces.toList.map fun sp => s!"<option value=\"{escHtml sp}/\">/{escHtml sp}/ — only {if sp == p.user.login then "you" else "the group"}</option>")
+    return some (← Response.ok.html (accountLayout "Notebooks" (signedIn := true) <|
+      "<h1>Notebooks</h1><p class=\"lede\">Outlines of Markdown, math and diagrams that you can edit together.</p>" ++
+      (if names.isEmpty then "<p class=\"hint\">There are no notebooks yet. Start one below.</p>" else "<ul class=\"links\">" ++ items ++ "</ul>") ++
+      "<form onsubmit=\"location.href='/editor/'+this.space.value+encodeURIComponent(this.name.value);return false\">" ++
+      "<div class=\"field\"><label for=\"name\">New notebook</label>" ++
+      "<div class=\"pair\"><select id=\"space\" name=\"space\" aria-label=\"Who can open it\">" ++ options ++
+      "<option value=\"\">Everyone on this site</option></select>" ++
+      "<input id=\"name\" name=\"name\" pattern=\"[A-Za-z0-9_-]+\" maxlength=\"64\" placeholder=\"my-notes\" aria-describedby=\"name-hint\" required></div>" ++
+      "<span class=\"hint\" id=\"name-hint\">Letters, digits, hyphens and underscores. A notebook in your or a group's namespace is open only to you or the group.</span></div>" ++
+      "<button class=\"primary\">Start writing</button></form>"))
+  | ["editor", notebook] => editorPage root req notebook
+  | ["editor", space, name] => editorPage root req (space ++ "/" ++ name)
+  | ["api", "editor", "namespaces"] =>
+    -- Where the signed-in user may publish: their own namespace, their groups', and "" (global) for admins.
+    let some p ← requestPrincipal root req | return some (← Response.unauthorized.text "Sign in required")
+    return some (← Response.ok.json (Lean.toJson (← Auth.namespaces root p.user)).compress)
+  | ["api", "editor", notebook, action] => notebookApi root req notebook action
+  | ["api", "editor", space, name, action] => notebookApi root req (space ++ "/" ++ name) action
   | _ => return none
 
 end Pudding.Editor

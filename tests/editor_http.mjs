@@ -131,7 +131,7 @@ if (later.rows.get("r1")?.toString() !== expected) fail(`after a restart: ${late
 // The server serves the editor's current files, not ones from an older build.
 const served = await (await fetch(base + "/_pudding/editor.js")).text();
 if (served !== (await import("node:fs")).readFileSync(join(here, "..", "core", "editor", "editor.js"), "utf8")) fail("editor.js is out of date in the build");
-const page = await (await fetch(base + "/editor/ideas")).text();
+const page = await (await fetch(base + "/editor/ideas", { headers: later.auth })).text();
 if (!page.includes('data-notebook="ideas"')) fail("the editor page");
 // Sharing publicly needs everyone who edited: Ada proposes, and nothing is public until Bo agrees.
 const shareAs = (who, action, details = {}) => fetch(base + "/api/editor/ideas/share", { method: "POST",
@@ -178,8 +178,20 @@ r = await fetch(base + "/api/auth/me", { headers: { ...fresh, Origin: "https://a
 if (r.headers.get("access-control-allow-origin") !== "https://app.example") fail("cors");
 r = await fetch(base + "/api/auth/me", { headers: { ...fresh, Origin: "https://evil.example" } });
 if (r.headers.get("access-control-allow-origin")) fail("cors for another origin");
+// A notebook in Ada's namespace is Ada's alone: Bo cannot open it, or even tell it exists.
+const adaAuth = { Authorization: "Bearer " + await token("ada") };
+const boAuth = { Authorization: "Bearer " + await token("bo") };
+const mine = new AbortController();
+r = await fetch(base + "/api/editor/ada/private/events", { headers: adaAuth, signal: mine.signal });
+if (r.status !== 200) fail(`Ada opens her own notebook: ${r.status}`);
+mine.abort();
+if ((await fetch(base + "/api/editor/ada/private/events", { headers: boAuth })).status !== 404) fail("Bo opened Ada's notebook");
+if ((await fetch(base + "/editor/ada/private", { headers: boAuth })).status !== 404) fail("Bo saw Ada's notebook page");
+if (!(await (await fetch(base + "/editor/ada/private", { headers: adaAuth })).text()).includes('data-notebook="ada/private"')) fail("Ada's notebook page");
+await sleep(1500);
+if ((await (await fetch(base + "/editor", { headers: boAuth })).text()).includes("ada/private")) fail("Bo's list shows Ada's notebook");
 later.cancel();
 cleanup();
 console.log("editor over HTTP: two browsers converged, edits saved, a restart kept them, access was checked, " +
-  "a page was published with local math and taken down, tokens refresh, and CORS allows only the listed origin");
+  "a page was published with local math and taken down, tokens refresh, and CORS allows only the listed origin; a namespaced notebook is private");
 process.exit(0);

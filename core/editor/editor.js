@@ -8,7 +8,7 @@ const notebook = document.body.dataset.notebook;
 // The server, if this page is served from somewhere else. Pages on other origins cannot use the sign-in
 // cookie, so they keep a bearer token from `POST /api/auth/token` in sessionStorage instead.
 const server = document.body.dataset.api || "";
-const api = `${server}/api/editor/${encodeURIComponent(notebook)}`;
+const api = `${server}/api/editor/${notebook.split("/").map(encodeURIComponent).join("/")}`;
 let token = null;
 try { token = sessionStorage.getItem("puddingToken"); } catch (_) { /* no storage */ }
 const auth = () => token ? { headers: { Authorization: "Bearer " + token } } : { credentials: "same-origin" };
@@ -752,8 +752,11 @@ async function shareForm() {
   const r = await fetch(server + "/api/editor/namespaces", withAuth());
   const spaces = r.ok ? await r.json() : [me.login];
   const select = el("select", { "aria-label": "Namespace" }, spaces.map(s => el("option", { value: s }, s ? "/" + s + "/" : "/ (the site)")));
-  const start = zoom ? plainLabel(zoom) : notebook;
-  const name = el("input", { value: slug(start) || notebook, "aria-label": "Page name", pattern: "[a-z0-9_-]+", required: "" });
+  // A notebook in a namespace is shared there unless someone picks another.
+  const [home, short] = notebook.includes("/") ? notebook.split("/") : [me.login, notebook];
+  if (spaces.includes(home)) select.value = home;
+  const start = zoom ? plainLabel(zoom) : short;
+  const name = el("input", { value: slug(start) || short, "aria-label": "Page name", pattern: "[a-z0-9_-]+", required: "" });
   const whole = el("input", { type: "checkbox" });
   whole.checked = !zoom;
   const scope = zoom ? el("label", { class: "check" }, whole, " The whole notebook, not just this row") : null;
