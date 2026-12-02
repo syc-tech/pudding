@@ -1,6 +1,7 @@
 import PuddingCore
 import PuddingCore.PluginHTTP
 import PuddingCore.AuthCLI
+import PuddingCore.Files
 
 private def renderResponse (root : System.FilePath) (json : String) : IO Unit := do
   let response ← IO.ofExcept (Lean.Json.parse json >>= Lean.fromJson?)
@@ -26,9 +27,19 @@ def Pudding.runCLI (args : List String) (registry : Plugins.Registry names) : IO
   | ["import"] =>
     Pudding.importSite root
     IO.println "Committed Markdown import"
+  | "files" :: "sync" :: rest =>
+    let dir := match rest with | [d] => System.FilePath.mk d | _ => root
+    let r ← Pudding.Files.sync root dir "local:files"
+    if let some id := r.committed then IO.println s!"Committed {id}"
+    for p in r.written do IO.println s!"wrote {p}"
+    for p in r.removed do IO.println s!"removed {p}"
+    for p in r.skipped do IO.println s!"skipped {p} (not UTF-8 text)"
+    unless r.conflicts.isEmpty do
+      for p in r.conflicts do IO.eprintln s!"conflict: {p} changed on disk and in the database"
+      throw (IO.userError "nothing was synced; make the conflicting files match one side, then sync again")
   | ["migrate"] =>
     IO.println s!"Converted and checked {← PuddingDB.History.migrate root} commit(s). The old files are unchanged."
   | ["export", destination] =>
     let count ← Pudding.exportSite root destination
     IO.println s!"Exported {count} Markdown page(s) to {destination}"
-  | _ => throw (IO.userError "usage: pudding [user ... | api | ui [RESPONSE.json] | render | import | migrate | export NEW_DIRECTORY]")
+  | _ => throw (IO.userError "usage: pudding [user ... | api | ui [RESPONSE.json] | render | import | files sync [DIR] | migrate | export NEW_DIRECTORY]")

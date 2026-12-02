@@ -364,6 +364,15 @@ blocks, give the same blocks as md4c, and survive an edit to each block with
 every other line unchanged. Reference links (`[a][x]` with `[x]: url`
 elsewhere) are not supported yet, so their definitions are kept raw.
 
+`lake exe pudding files sync [DIR]` keeps a directory and the database in
+step, like a Git working copy. Each text file is a pointer in the `files`
+scope, named by its path: Markdown files are stored as blocks with their
+layout, and other text files as one string. A sync commits the files changed
+on disk since the last sync, merged with changes made in the database
+meanwhile, then writes the database's changes to disk. A file changed in both
+places is a conflict, and neither copy is overwritten. Hidden files, `dist`,
+`node_modules` and files that are not UTF-8 are left out.
+
 ## Register a site module
 
 A site composes trusted Lean plugins in its entry point. Each module declares
