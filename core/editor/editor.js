@@ -472,7 +472,7 @@ async function connect() {
   const response = await fetch(api + "/events", withAuth());
   if (response.status === 401) {
     say("Sign in to edit.", true);
-    outline.replaceChildren(el("p", {}, el("a", { href: "/account" }, "Sign in")));
+    location.href = server + "/account?next=" + encodeURIComponent(location.pathname);
     return;
   }
   if (!response.ok) { say("Could not open this notebook.", true); return; }

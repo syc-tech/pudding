@@ -106,21 +106,23 @@ def endpoint (root : System.FilePath) : Endpoint := fun parts req => do
   | ["editor"] =>
     -- The notebooks, and a way to start one.
     let some _ ← requestPrincipal root req
-      | return some (← Response.ok.html "<!doctype html><meta charset=\"utf-8\"><title>Notebooks</title><p><a href=\"/account\">Sign in</a> to see the notebooks.</p>")
+      | return some (← ((Response.withStatus .seeOther).header! "Location" "/account?next=/editor").text "")
     let head ← PuddingDB.History.Version.current root
     let names ← match head.log, head.commit with
       | some log, some commit => do
         pure <| (← PuddingDB.Repo.scopes log commit).filterMap fun s =>
           if s.startsWith "notes/" then some (s.drop 6).toString else none
       | _, _ => pure #[]
-    let esc := fun (s : String) => (s.replace "&" "&amp;").replace "<" "&lt;"
-    let items := String.join (names.toList.map fun n => s!"<li><a href=\"/editor/{esc n}\">{esc n}</a></li>")
-    return some (← Response.ok.html (
-      "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">" ++
-      "<title>Notebooks</title><link rel=\"stylesheet\" href=\"/_pudding/editor.css\"><main><h1>Notebooks</h1>" ++
-      (if names.isEmpty then "<p>No notebooks yet.</p>" else "<ul>" ++ items ++ "</ul>") ++
+    let items := String.join (names.toList.map fun n =>
+      s!"<li><a href=\"/editor/{escHtml n}\">{escHtml n}<span>Open the notebook</span></a></li>")
+    return some (← Response.ok.html (accountLayout "Notebooks" (signedIn := true) <|
+      "<h1>Notebooks</h1><p class=\"lede\">Outlines of Markdown, math and diagrams that you can edit together.</p>" ++
+      (if names.isEmpty then "<p class=\"hint\">There are no notebooks yet. Start one below.</p>" else "<ul class=\"links\">" ++ items ++ "</ul>") ++
       "<form onsubmit=\"location.href='/editor/'+encodeURIComponent(this.name.value);return false\">" ++
-      "<label>New notebook <input name=\"name\" pattern=\"[A-Za-z0-9_-]+\" required></label> <button>Open</button></form></main></html>"))
+      "<div class=\"field\"><label for=\"name\">New notebook</label>" ++
+      "<input id=\"name\" name=\"name\" pattern=\"[A-Za-z0-9_-]+\" maxlength=\"64\" placeholder=\"my-notes\" aria-describedby=\"name-hint\" required>" ++
+      "<span class=\"hint\" id=\"name-hint\">Letters, digits, hyphens and underscores.</span></div>" ++
+      "<button class=\"primary\">Start writing</button></form>"))
   | ["editor", notebook] =>
     unless validNotebook notebook do return some (← Response.notFound.text "No such notebook")
     return some (← Response.ok.html (page notebook))

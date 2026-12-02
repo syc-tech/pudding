@@ -1,5 +1,6 @@
 import PuddingCore.Auth
 import PuddingCore.Server
+import PuddingCore.AssetVersion
 
 namespace Pudding.Web
 open Std Http Async Lean
@@ -62,20 +63,79 @@ private def noCache (builder : Response.Builder) := builder.header! "Cache-Contr
 private def cookie (token : String) (age : Nat) :=
   s!"__Host-pudding={token}; Path=/; Max-Age={age}; HttpOnly; Secure; SameSite=Strict"
 
-private def accountLayout (body : String) : String :=
-  "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Pudding account</title><main><a href=\"/\">Home</a>" ++ body ++ "</main></html>"
+def escHtml (s : String) : String :=
+  (((s.replace "&" "&amp;").replace "<" "&lt;").replace ">" "&gt;").replace "\"" "&quot;"
 
-private def registerPage (error : Option Auth.RegistrationError := none) := accountLayout <|
-  "<h1>Create an account</h1>" ++ (error.map (fun e => "<p role=\"alert\">" ++ e.message ++ "</p>")).getD "" ++
-  "<form method=\"post\" action=\"/account/register\"><p><label>Login <input name=\"login\" autocomplete=\"username\" maxlength=\"64\" pattern=\"[A-Za-z0-9_\\-]+\" required></label></p>" ++
-  "<p><label>Password (at least 15 characters) <input type=\"password\" name=\"password\" autocomplete=\"new-password\" minlength=\"15\" required></label></p>" ++
-  "<button>Create account</button></form><p><a href=\"/account\">Sign in</a></p>"
+/-- Where to go after signing in: a path on this site, or the notebooks. -/
+def safeNext (next : Option String) : String :=
+  match next with
+  | some n => if n.startsWith "/" && !n.startsWith "//" && !n.contains '\\' && n.length < 512 then n else "/editor"
+  | none => "/editor"
 
-private def accountPage (p : Option Auth.Principal) (registered : Bool) : String :=
-  let body := match p with
-    | none => "<h1>Sign in</h1><form method=\"post\" action=\"/account/login\"><label>Login <input name=\"login\" autocomplete=\"username\" required></label><label>Password <input type=\"password\" name=\"password\" autocomplete=\"current-password\" required></label><button>Sign in</button></form><p><a href=\"/account/register\">Create an account</a></p>"
-    | some actor => "<h1>Your account</h1><p>Signed in as " ++ actor.user.login ++ ".</p><form method=\"post\" action=\"/account/logout\"><button>Sign out</button></form>"
-  accountLayout ((if registered then "<p>Account created. Sign in with your new login.</p>" else "") ++ body)
+private def encodeNext (next : String) : String :=
+  String.join (next.toList.map fun c =>
+    if c.isAlphanum || "/-_.~".contains c then c.toString
+    else String.join ((String.singleton c).toUTF8.toList.map fun b =>
+      "%" ++ (if b < 16 then "0" else "") ++ (String.ofList (Nat.toDigits 16 b.toNat)).toUpper))
+
+/-- Show and hide passwords, and count a new password's characters. -/
+private def accountScript : String :=
+  "<script>for(const b of document.querySelectorAll('.reveal'))b.addEventListener('click',()=>{const i=b.previousElementSibling;" ++
+  "const show=i.type==='password';i.type=show?'text':'password';b.textContent=show?'Hide':'Show';b.setAttribute('aria-pressed',show);i.focus()});" ++
+  "for(const c of document.querySelectorAll('.count')){const i=document.getElementById(c.dataset.for);" ++
+  "const u=()=>{const n=[...i.value].length;c.textContent=n+' of 15 characters';c.classList.toggle('enough',n>=15)};i.addEventListener('input',u);u()}</script>"
+
+def accountLayout (title body : String) (signedIn : Bool := false) : String :=
+  "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">" ++
+  "<title>" ++ escHtml title ++ " · Pudding</title><link rel=\"stylesheet\" href=\"/_pudding/account.css?v=" ++ EditorAssets.version ++ "\"></head>" ++
+  "<body><header class=\"top\"><a class=\"brand\" href=\"/\">Pudding</a><nav><a href=\"/editor\">Notebooks</a>" ++
+  (if signedIn then "<a href=\"/account\">Account</a>" else "") ++ "</nav></header>" ++
+  "<main><div class=\"card\">" ++ body ++ "</div></main>" ++ accountScript ++ "</body></html>"
+
+private def notice (kind text : String) : String := s!"<p class=\"notice {kind}\" role=\"{if kind == "error" then "alert" else "status"}\">{text}</p>"
+
+private def passwordInput (id autocomplete : String) (extra : String := "") : String :=
+  s!"<div class=\"password\"><input id=\"{id}\" type=\"password\" name=\"password\" autocomplete=\"{autocomplete}\" required{extra}>" ++
+  "<button type=\"button\" class=\"reveal\" aria-pressed=\"false\" aria-label=\"Show password\">Show</button></div>"
+
+private def signInPage (next : String) (message : Option (String × String) := none) (login := "") : String :=
+  accountLayout "Sign in" <|
+  "<h1>Sign in</h1><p class=\"lede\">Welcome back. Sign in to read and edit notebooks.</p>" ++
+  (message.map fun (kind, text) => notice kind text).getD "" ++
+  "<form method=\"post\" action=\"/account/login\">" ++
+  s!"<input type=\"hidden\" name=\"next\" value=\"{escHtml next}\">" ++
+  s!"<div class=\"field\"><label for=\"login\">Login</label><input id=\"login\" name=\"login\" value=\"{escHtml login}\" autocomplete=\"username\" autocapitalize=\"none\" spellcheck=\"false\" required{if login.isEmpty then " autofocus" else ""}></div>" ++
+  "<div class=\"field\"><label for=\"password\">Password</label>" ++ passwordInput "password" "current-password" (if login.isEmpty then "" else " autofocus") ++ "</div>" ++
+  "<button class=\"primary\">Sign in</button></form>" ++
+  s!"<p class=\"switch\">New here? <a href=\"/account/register?next={encodeNext next}\">Create an account</a></p>"
+
+private def registerPage (next : String) (error : Option Auth.RegistrationError := none) (login := "") : String :=
+  accountLayout "Create an account" <|
+  "<h1>Create an account</h1><p class=\"lede\">New accounts can read every notebook. An administrator can let you edit.</p>" ++
+  (error.map fun e => notice "error" e.message).getD "" ++
+  "<form method=\"post\" action=\"/account/register\">" ++
+  s!"<input type=\"hidden\" name=\"next\" value=\"{escHtml next}\">" ++
+  "<div class=\"field\"><label for=\"login\">Login</label>" ++
+  s!"<input id=\"login\" name=\"login\" value=\"{escHtml login}\" autocomplete=\"username\" autocapitalize=\"none\" spellcheck=\"false\" maxlength=\"64\" pattern=\"[A-Za-z0-9_\\-]+\" aria-describedby=\"login-hint\" required autofocus>" ++
+  "<span class=\"hint\" id=\"login-hint\">Letters, digits, hyphens and underscores.</span></div>" ++
+  "<div class=\"field\"><label for=\"password\">Password</label>" ++
+  passwordInput "password" "new-password" " minlength=\"15\" aria-describedby=\"password-hint\"" ++
+  "<span class=\"hint\" id=\"password-hint\">At least 15 characters. A few unrelated words make a strong one. " ++
+  "<span class=\"count\" data-for=\"password\"></span></span></div>" ++
+  "<button class=\"primary\">Create account</button></form>" ++
+  s!"<p class=\"switch\">Already have an account? <a href=\"/account?next={encodeNext next}\">Sign in</a></p>"
+
+private def accountPage (actor : Auth.Principal) : String :=
+  let login := escHtml actor.user.login
+  let role := match actor.user.role with | .admin => "Administrator" | .editor => "Editor" | .reader => "Reader"
+  accountLayout "Your account" (signedIn := true) <|
+  "<h1>Your account</h1>" ++
+  s!"<div class=\"who\"><span class=\"avatar\" aria-hidden=\"true\">{(login.take 1).toString}</span><div><strong>{login}</strong><br><span class=\"role\">{role}</span></div></div>" ++
+  "<ul class=\"links\"><li><a href=\"/editor\">Notebooks<span>" ++
+  (if actor.canEdit then "Write, edit together and publish" else "Read notebooks") ++ "</span></a></li>" ++
+  "<li><a href=\"/\">The site<span>Published pages</span></a></li></ul>" ++
+  (if actor.canEdit then "" else "<p class=\"hint\">You can read notebooks. Ask an administrator if you need to edit.</p>") ++
+  "<form method=\"post\" action=\"/account/logout\"><button class=\"secondary\">Sign out</button></form>"
 
 private def adminCommand (j : Lean.Json) : Except String Auth.Administration := do
   let name ← j.getObjValAs? String "login"
@@ -91,8 +151,9 @@ def accountEndpoint (root : System.FilePath) : Endpoint := fun parts req => do
   let path := String.intercalate "/" parts.toList
   unless ["account", "account/register", "api/auth/register", "account/login", "account/logout", "api/auth/token", "api/auth/users", "api/auth/me", "api/auth/logout", "api/auth/refresh"].contains path do return none
   unless ← trustedHost req do return some (← Response.forbidden.text "Invalid host")
+  let nextParam := safeNext (req.line.uri.query.get "next")
   if path == "account/register" && req.line.method == .get then
-    return some (← (noCache Response.ok).html (registerPage none))
+    return some (← (noCache Response.ok).html (registerPage nextParam))
   if path == "api/auth/users" then
     let some token := requestToken req | return some (← Response.unauthorized.text "Sign in required")
     let cmd ← match req.line.method with
@@ -112,7 +173,14 @@ def accountEndpoint (root : System.FilePath) : Endpoint := fun parts req => do
   if path == "account" || path == "api/auth/me" then
     unless req.line.method == .get do return some (← (Response.withStatus .methodNotAllowed).text "Use GET")
     let p ← requestPrincipal root req
-    if path == "account" then return some (← (noCache Response.ok).html (accountPage p (req.line.uri.query.get "registered" == some "1")))
+    if path == "account" then
+      let page := match p with
+        | some actor => accountPage actor
+        | none =>
+          let message := if req.line.uri.query.get "registered" == some "1" then some ("ok", "Account created. Sign in with your new login.")
+            else if req.line.uri.query.get "signedout" == some "1" then some ("ok", "You are signed out.") else none
+          signInPage nextParam message
+      return some (← (noCache Response.ok).html page)
     let some actor := p | return some (← (noCache Response.unauthorized).text "Sign in required")
     return some (← (noCache Response.ok).json (toJson actor.user).compress)
   unless req.line.method == .post do return some (← (Response.withStatus .methodNotAllowed).text "Use POST")
@@ -130,9 +198,12 @@ def accountEndpoint (root : System.FilePath) : Endpoint := fun parts req => do
     unless browser || (header? req (.ofString! "authorization")).isSome do
       return some (← Response.forbidden.text "Bearer token required")
     if let some actor ← requestPrincipal root req then Auth.logout root actor
+    if browser then
+      return some (← (((noCache (Response.withStatus .seeOther)).header! "Set-Cookie" (cookie "" 0)).header! "Location" "/account?signedout=1").text "")
     let out := (noCache Response.ok).header! "Set-Cookie" (cookie "" 0)
     return some (← out.text "Signed out")
   let some text ← readTextBody req.body 8192 | return some (← Response.badRequest.text "Invalid credentials request")
+  let next := if browser then safeNext ((RequestTarget.parse? ("/?" ++ text)).bind (·.query.get "next")) else "/editor"
   let credentials : Option (String × String) := do
     if browser then
       let form ← RequestTarget.parse? ("/?" ++ text)
@@ -146,7 +217,7 @@ def accountEndpoint (root : System.FilePath) : Endpoint := fun parts req => do
     match ← Auth.register root name password with
     | .ok u =>
       if browser then
-        return some (← ((noCache (Response.withStatus .seeOther)).header! "Location" "/account?registered=1").text "")
+        return some (← ((noCache (Response.withStatus .seeOther)).header! "Location" s!"/account?registered=1&next={encodeNext next}").text "")
       return some (← (noCache Response.created).json (toJson u).compress)
     | .error e =>
       let status := match e with
@@ -155,14 +226,21 @@ def accountEndpoint (root : System.FilePath) : Endpoint := fun parts req => do
         | _ => Status.badRequest
       let out := noCache (Response.withStatus status)
       let out := if e == .throttled then out.header! "Retry-After" "60" else out
-      if browser then return some (← out.html (registerPage (some e)))
+      if browser then return some (← out.html (registerPage next (some e) name))
       return some (← out.json (Lean.Json.mkObj [("error", toJson e.message)]).compress)
   match ← Auth.login root name password with
-  | .denied => return some (← (noCache Response.unauthorized).text "Invalid login or password")
-  | .throttled => return some (← ((noCache (Response.withStatus .tooManyRequests)).header! "Retry-After" "60").text "Try again later")
+  | .denied =>
+    if browser then
+      return some (← (noCache Response.unauthorized).html (signInPage next (some ("error", "That login and password do not match. Check them and try again.")) name))
+    return some (← (noCache Response.unauthorized).text "Invalid login or password")
+  | .throttled =>
+    let out := (noCache (Response.withStatus .tooManyRequests)).header! "Retry-After" "60"
+    if browser then
+      return some (← out.html (signInPage next (some ("error", "Too many attempts. Wait a minute, then try again.")) name))
+    return some (← out.text "Try again later")
   | .success u token =>
     if browser then
-      return some (← (((noCache (Response.withStatus .seeOther)).header! "Set-Cookie" (cookie token 600)).header! "Location" "/account").text "")
+      return some (← (((noCache (Response.withStatus .seeOther)).header! "Set-Cookie" (cookie token 600)).header! "Location" next).text "")
     return some (← (noCache Response.ok).json (Lean.Json.mkObj [("access_token", token),
       ("token_type", "Bearer"), ("expires_in", toJson (600 : Nat)), ("user", toJson u)]).compress)
 

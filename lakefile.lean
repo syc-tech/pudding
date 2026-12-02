@@ -55,7 +55,7 @@ base64. The server serves them from there, so it needs no network, and because t
 whenever a file does, Lake rebuilds it. -/
 target editorAssets pkg : FilePath := do
   let dir : FilePath := pkg.dir / "core" / "editor"
-  let names : Array String := #["editor.js", "text.js", "page.js", "editor.css", "editor.html",
+  let names : Array String := #["editor.js", "text.js", "page.js", "editor.css", "account.css", "editor.html",
     "vendor/protobuf.min.js", "vendor/katex.min.js", "vendor/katex.min.css", "vendor/penrose.js"]
   let fonts ← (dir / "vendor" / "fonts").readDir
   let fontNames : Array String := (fonts.filter (·.fileName.endsWith ".woff2")).map (·.fileName) |>.qsort (· < ·)
