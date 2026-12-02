@@ -1,0 +1,197 @@
+import PuddingCore.Wire
+import PuddingCore.MarkdownFormat
+import PuddingDB.History
+
+/-! A notebook open for editing. The room holds every row of the notebook in memory, with every character
+edit made to it, and an ordered list of events that each browser reads from its own position. Edits are
+applied in the order the server receives them, and since each row's text is computed from the set of its
+edits (`Text.text_eq`), every browser ends with the same text.
+
+The database stores each row as a pointer `row/ID` in the scope `notes/NOTEBOOK`. Its target is the row,
+with its body as parsed blocks, and its layout is the body's Markdown layout, so the row's exact text is
+kept. Changed rows are saved together, after a pause in editing or at least every few seconds. -/
+
+namespace Pudding.Room
+open PuddingDB PuddingDB.History PuddingDB.Repo
+
+def scopeOf (notebook : String) : String := "notes/" ++ notebook
+def pointerOf (id : String) : String := "row/" ++ id
+
+def validId (s : String) : Bool :=
+  !s.isEmpty && s.length ≤ 64 && s.all fun c => c.isAlphanum || c == '-' || c == '_'
+
+structure LiveRow where
+  parent : String
+  rank : List Nat
+  name : Option String
+  edits : Array Text.Edit := #[]
+  known : Std.HashSet Text.Id := {}
+  text : String := ""
+  /-- The parsed body, as a database value, and its Markdown layout. -/
+  blocks : Value := .seq #[]
+  layout : Option MarkdownFormat.Layout := some .dflt
+  deriving Inhabited
+
+structure Room where
+  root : System.FilePath
+  notebook : String
+  /-- The version the rows were last saved in or loaded from. -/
+  base : String
+  rows : Std.HashMap String LiveRow := {}
+  events : Array Wire.Event := #[]
+  nextSite : Nat := 1
+  dirty : Std.HashSet String := {}
+  /-- When the first unsaved change and the last change were made, in milliseconds. -/
+  firstChange : Nat := 0
+  lastChange : Nat := 0
+
+/-- Parse a row's text into blocks with their layout. -/
+def LiveRow.reparse (r : LiveRow) : LiveRow :=
+  let text := Text.text r.edits.toList
+  let (blocks, layout) := MarkdownFormat.format.parse text
+  { r with text, blocks, layout }
+
+def LiveRow.row (r : LiveRow) : Outline.Row :=
+  ⟨r.parent, r.rank, r.name, ((decode r.blocks : Except String (Array Block)).toOption.getD #[])⟩
+
+def LiveRow.place (id : String) (r : LiveRow) : Wire.Place :=
+  { id, parent := r.parent, rank := r.rank.toArray.map (·.toUInt64), name := r.name }
+
+/-- Load a notebook's rows from the current version. -/
+def load (root : System.FilePath) (notebook : String) : IO Room := do
+  let head ← Version.current root
+  let mut room : Room := { root, notebook, base := head.id }
+  if let (some log, some commit) := (head.log, head.commit) then
+    for (name, t) in ← pointers log commit (scopeOf notebook) do
+      let some id := (name.dropPrefix "row/").toString |> fun s => if name.startsWith "row/" then some s else none
+        | continue
+      let .ok (row : Outline.Row) := decode t.value | continue
+      let layout := t.layout.bind fun l => (decode l : Except String (Option MarkdownFormat.Layout)).toOption
+      let text := (MarkdownFormat.format.print (encode row.body) (layout.getD (some .dflt))).getD ""
+      let edits := (Text.ofString text).toArray
+      let known := Std.HashSet.ofList (edits.toList.filterMap fun | .insert i .. => some i | _ => none)
+      let live : LiveRow := { parent := row.parent, rank := row.rank, name := row.name, edits, known }
+      room := { room with rows := room.rows.insert id live.reparse }
+  return room
+
+@[instance_reducible] def blockSchema : HasSchema (Array Block) := by pudding_schema
+
+/-- Everything a newly connected browser needs: its site number, the rows and the type of blocks. -/
+def welcome (room : Room) (site : Nat) : Wire.Event :=
+  let rows := room.rows.toArray.qsort (·.1 < ·.1) |>.map fun (id, r) =>
+    ({ place := some (r.place id), text := Wire.ofEdits r.edits.toList,
+       blocks := match r.blocks with | .seq bs => bs.map Wire.ofValue | _ => #[] } : Wire.RowState)
+  { kind := some (.welcome { site := site.toUInt64, version := room.base, rows, blocks := some (Wire.ofSchema blockSchema.schema) }) }
+
+/-- Whether `id` is `ancestor` or below it. -/
+partial def below (rows : Std.HashMap String LiveRow) (id ancestor : String) (fuel := 10000) : Bool :=
+  if id == ancestor then true
+  else match fuel, rows.get? id with
+    | n + 1, some r => !r.parent.isEmpty && below rows r.parent ancestor n
+    | _, _ => false
+
+def goodRank (rank : List Nat) : Bool := !rank.isEmpty && rank.getLast? != some 0
+
+def checkPlace (rows : Std.HashMap String LiveRow) (p : Wire.Place) : Except String Unit := do
+  unless validId p.id do throw s!"invalid row id {p.id}"
+  unless p.parent.isEmpty || rows.contains p.parent do throw s!"no row {p.parent}"
+  unless goodRank (p.rank.toList.map (·.toNat)) do throw "invalid rank"
+  if let some n := p.name then unless Markdown.validName n do throw s!"invalid name {n}"
+
+/-- Apply one change. Returns the rows and the rows whose text changed. -/
+def applyChange (rows : Std.HashMap String LiveRow) (c : Wire.Change) :
+    Except String (Std.HashMap String LiveRow × Array String × Array String) := do
+  match c.kind with
+  | some (.add p) =>
+    if rows.contains p.id then throw s!"row {p.id} exists"
+    checkPlace rows p
+    return (rows.insert p.id ({ parent := p.parent, rank := p.rank.toList.map (·.toNat), name := p.name } : LiveRow).reparse,
+      #[p.id], #[])
+  | some (.move p) =>
+    let some r := rows.get? p.id | throw s!"no row {p.id}"
+    checkPlace rows p
+    if !p.parent.isEmpty && below rows p.parent p.id then throw "a row cannot be moved into itself"
+    return (rows.insert p.id { r with parent := p.parent, rank := p.rank.toList.map (·.toNat), name := p.name },
+      #[p.id], #[])
+  | some (.remove id) =>
+    unless rows.contains id do throw s!"no row {id}"
+    let gone := rows.toArray.filterMap fun (k, _) => if below rows k id then some k else none
+    return (gone.foldl (fun m k => m.erase k) rows, #[], gone)
+  | some (.text t) =>
+    let some r := rows.get? t.row | throw s!"no row {t.row}"
+    let edits ← Wire.toEdits t.edits
+    let mut r := r
+    for e in edits do
+      match e with
+      | .insert id after _ =>
+        if r.known.contains id then continue
+        if let some a := after then unless r.known.contains a do throw "an edit follows an unknown character"
+        r := { r with edits := r.edits.push e, known := r.known.insert id }
+      | .delete id =>
+        unless r.known.contains id do throw "an edit deletes an unknown character"
+        r := { r with edits := r.edits.push e }
+    return (rows.insert t.row r.reparse, #[t.row], #[])
+  | none => throw "a change has no kind"
+
+/-- Apply a browser's changes, all or none. Returns the room, and whether anything changed. -/
+def submit (room : Room) (now : Nat) (s : Wire.Submit) : Room := Id.run do
+  let mut room := room
+  if let some p := s.presence then
+    room := { room with events := room.events.push { kind := some (.presence { p with site := s.site }) } }
+  if s.changes.isEmpty then return room
+  -- A browser types only under its own site number, so no two browsers make the same character id.
+  let foreign := s.changes.any fun c => match c.kind with
+    | some (.text t) => t.edits.any fun e => match e.kind with
+      | some (.insert i) => (i.id.map (·.site)) != some s.site
+      | _ => false
+    | _ => false
+  if foreign then
+    return { room with events := room.events.push { kind := some (.problem { seq := s.seq, reason := "characters must use this browser's site" }) } }
+  let result : Except String (Std.HashMap String LiveRow × Array String × Array String) :=
+    s.changes.foldlM (init := (room.rows, #[], #[])) fun (rows, changed, gone) c => do
+      let (rows, c', g') ← applyChange rows c
+      return (rows, changed ++ c', gone ++ g')
+  match result with
+  | .error e =>
+    return { room with events := room.events.push { kind := some (.problem { seq := s.seq, reason := e }) } }
+  | .ok (rows, changed, gone) =>
+    let mut events := room.events.push { kind := some (.applied { site := s.site, seq := s.seq, changes := s.changes }) }
+    -- Rows whose parsed body changed are sent again, so browsers can show them.
+    for id in changed.toList.eraseDups do
+      if let (some before, some after) := (room.rows.get? id, rows.get? id) then
+        if before.blocks != after.blocks then
+          let blocks := match after.blocks with | .seq bs => bs.map Wire.ofValue | _ => #[]
+          events := events.push { kind := some (.rendered { row := id, blocks }) }
+      else if let some after := rows.get? id then
+        let blocks := match after.blocks with | .seq bs => bs.map Wire.ofValue | _ => #[]
+        events := events.push { kind := some (.rendered { row := id, blocks }) }
+    let dirty := (changed ++ gone).foldl (·.insert ·) room.dirty
+    let firstChange := if room.dirty.isEmpty then now else room.firstChange
+    return { room with rows, events, dirty, lastChange := now, firstChange }
+
+/-- Whether it is time to save: a pause of `idle` milliseconds, or `most` since the first unsaved change. -/
+def due (room : Room) (now : Nat) (idle := 1000) (most := 5000) : Bool :=
+  !room.dirty.isEmpty && (now - room.lastChange ≥ idle || now - room.firstChange ≥ most)
+
+/-- Save the changed rows in one commit, based on the version the room last saved. -/
+def save (room : Room) (author : String) : IO Room := do
+  if room.dirty.isEmpty then return room
+  let scope := scopeOf room.notebook
+  let moves : Array Move := room.dirty.toArray.qsort (· < ·) |>.map fun id =>
+    match room.rows.get? id with
+    | some r => ⟨scope, pointerOf id, some { value := encode r.row, layout := some (encode r.layout) }⟩
+    | none => ⟨scope, pointerOf id, none⟩
+  let tx : Transaction := { base := room.base, «message» := s!"Edit {room.notebook}", changes := #[], moves := some moves }
+  match ← publish room.root author tx with
+  | .ok id =>
+    return { room with base := id, dirty := {}, events := room.events.push { kind := some (.saved { version := id }) } }
+  | .error e =>
+    -- Someone else changed the same rows. Keep the edits, and say so.
+    return { room with events := room.events.push { kind := some (.problem { reason := s!"not saved: {repr e}" }) } }
+
+/-- A row and everything below it, composed. -/
+def compose (room : Room) (id : String) : Array Block :=
+  let rows : Outline.Rows := ⟨Std.TreeMap.ofList (room.rows.toList.map fun (k, r) => (k, r.row))⟩
+  rows.compose id
+
+end Pudding.Room

@@ -83,6 +83,10 @@ lean_exe latexTests where
   root := `LatexTests
   srcDir := "tests"
 
+lean_exe roomTests where
+  root := `RoomTests
+  srcDir := "tests"
+
 lean_exe pudding where
   root := `PuddingMain
   srcDir := "core"
