@@ -1,4 +1,5 @@
 import PuddingCore.Auth
+import PuddingCore.Room
 import PuddingCore.Server
 import PuddingCore.AssetVersion
 
@@ -98,10 +99,10 @@ private def passwordInput (id autocomplete : String) (extra : String := "") : St
   s!"<div class=\"password\"><input id=\"{id}\" type=\"password\" name=\"password\" autocomplete=\"{autocomplete}\" required{extra}>" ++
   "<button type=\"button\" class=\"reveal\" aria-pressed=\"false\" aria-label=\"Show password\">Show</button></div>"
 
-private def signInPage (next : String) (message : Option (String × String) := none) (login := "") : String :=
+private def signInPage (next : String) (flash : Option (String × String) := none) (login := "") : String :=
   accountLayout "Sign in" <|
   "<h1>Sign in</h1><p class=\"lede\">Welcome back. Sign in to read and edit notebooks.</p>" ++
-  (message.map fun (kind, text) => notice kind text).getD "" ++
+  (flash.map fun (kind, text) => notice kind text).getD "" ++
   "<form method=\"post\" action=\"/account/login\">" ++
   s!"<input type=\"hidden\" name=\"next\" value=\"{escHtml next}\">" ++
   s!"<div class=\"field\"><label for=\"login\">Login</label><input id=\"login\" name=\"login\" value=\"{escHtml login}\" autocomplete=\"username\" autocapitalize=\"none\" spellcheck=\"false\" required{if login.isEmpty then " autofocus" else ""}></div>" ++
@@ -112,7 +113,7 @@ private def signInPage (next : String) (message : Option (String × String) := n
 private def registerPage (next : String) (error : Option Auth.RegistrationError := none) (login := "") : String :=
   accountLayout "Create an account" <|
   "<h1>Create an account</h1><p class=\"lede\">New accounts can read every notebook. An administrator can let you edit.</p>" ++
-  (error.map fun e => notice "error" e.message).getD "" ++
+  (error.map fun e => notice "error" e.«message»).getD "" ++
   "<form method=\"post\" action=\"/account/register\">" ++
   s!"<input type=\"hidden\" name=\"next\" value=\"{escHtml next}\">" ++
   "<div class=\"field\"><label for=\"login\">Login</label>" ++
@@ -143,20 +144,31 @@ private def groupCard (root : System.FilePath) (actor : Auth.Principal) (g : Aut
     "<input name=\"login\" placeholder=\"login\" aria-label=\"Login to add\" autocapitalize=\"none\" required><button class=\"secondary\">Add</button></form>"
   return s!"<section class=\"group\"><h3>{escHtml g.name} <a class=\"space\" href=\"/{escHtml g.name}\">/{escHtml g.name}</a></h3><ul class=\"people\">{people}</ul>{add}</section>"
 
-private def accountPage (root : System.FilePath) (actor : Auth.Principal) (message : Option (String × String) := none) : IO String := do
+private def accountPage (root : System.FilePath) (actor : Auth.Principal) (flash : Option (String × String) := none) : IO String := do
   let login := escHtml actor.user.login
   let role := match actor.user.role with | .admin => "Administrator" | .editor => "Editor" | .reader => "Reader"
   let mine := (← Auth.groups root).filter (·.members.contains actor.user.id)
   let mut cards := ""
   for g in mine do cards := cards ++ (← groupCard root actor g)
+  -- The pages in every namespace this user can publish to, each with a way to take it down.
+  let spaces ← Auth.namespaces root actor.user
+  let pages := (← Room.publicPages root).filter (spaces.contains <| Room.spaceOf ·.path) |>.qsort (·.path < ·.path)
+  let pageItems := String.join (pages.toList.map fun p =>
+    let addr := escHtml (p.path.dropEnd 5).toString
+    s!"<li><a href=\"/{addr}\">{escHtml p.title}<span>/{addr}</span></a>" ++
+    s!"<form method=\"post\" action=\"/account/pages\"><input type=\"hidden\" name=\"path\" value=\"{escHtml p.path}\">" ++
+    "<button class=\"link\">Take down</button></form></li>")
   return accountLayout "Your account" (signedIn := true) <|
-  "<h1>Your account</h1>" ++ (message.map fun (kind, text) => notice kind (escHtml text)).getD "" ++
+  "<h1>Your account</h1>" ++ (flash.map fun (kind, text) => notice kind (escHtml text)).getD "" ++
   s!"<div class=\"who\"><span class=\"avatar\" aria-hidden=\"true\">{(login.take 1).toString}</span><div><strong>{login}</strong><br><span class=\"role\">{role}</span></div></div>" ++
   "<ul class=\"links\"><li><a href=\"/editor\">Notebooks<span>" ++
   (if actor.canEdit then "Write, edit together and publish" else "Read notebooks") ++ "</span></a></li>" ++
   s!"<li><a href=\"/{login}\">Your pages<span>Published at /{login}/…</span></a></li></ul>" ++
   (if actor.canEdit then "" else "<p class=\"hint\">You can read notebooks. Ask an administrator if you need to edit.</p>") ++
   (if actor.user.role == .admin then "<p class=\"hint\">As an administrator you can also publish to the site's own addresses, such as /about.</p>" else "") ++
+  "<h2>Published pages</h2>" ++
+  (if pages.isEmpty then "<p class=\"hint\">Nothing is published where you can publish yet. Share a notebook from the editor.</p>"
+   else "<ul class=\"links pages\">" ++ pageItems ++ "</ul>") ++
   "<h2>Groups</h2><p class=\"hint\">A group has its own address for pages, like /physics-club/notes. Its members can publish there.</p>" ++
   cards ++
   "<form class=\"inline\" method=\"post\" action=\"/account/groups\"><input name=\"name\" placeholder=\"new-group\" aria-label=\"New group name\" " ++
@@ -196,6 +208,20 @@ def accountEndpoint (root : System.FilePath) : Endpoint := fun parts req => do
       | .ok m => ("ok", m)
       | .error e => ("error", e)
     return some (← ((noCache (Response.withStatus .seeOther)).header! "Location" s!"/account?{kind}={encodeNext text}").text "")
+  -- Taking a page off the site, from the account page.
+  if path == "account/pages" && req.line.method == .post then
+    unless ← trustedHost req do return some (← Response.forbidden.text "Invalid host")
+    unless ← sameOrigin req do return some (← Response.forbidden.text "Invalid request origin")
+    let some actor ← requestPrincipal root req | return some (← ((Response.withStatus .seeOther).header! "Location" "/account").text "")
+    let some text ← readTextBody req.body 4096 | return some (← Response.badRequest.text "Invalid request")
+    let form := (RequestTarget.parse? ("/?" ++ text)).map (·.query)
+    let page := ((form.bind (·.get "path")).getD "").trimAscii.toString
+    let (kind, text) ← if !(← Auth.canPublish root actor.user.id (Room.spaceOf page)) then
+        pure ("error", s!"You cannot take down /{(page.dropEnd 5).toString}.")
+      else match ← Room.unpublishPage root actor.user.id page with
+        | .ok _ => pure ("ok", s!"Took /{(page.dropEnd 5).toString} off the site.")
+        | .error e => pure ("error", e)
+    return some (← ((noCache (Response.withStatus .seeOther)).header! "Location" s!"/account?{kind}={encodeNext text}").text "")
   unless ["account", "account/register", "api/auth/register", "account/login", "account/logout", "api/auth/token", "api/auth/users", "api/auth/me", "api/auth/logout", "api/auth/refresh"].contains path do return none
   unless ← trustedHost req do return some (← Response.forbidden.text "Invalid host")
   let nextParam := safeNext (req.line.uri.query.get "next")
@@ -223,15 +249,15 @@ def accountEndpoint (root : System.FilePath) : Endpoint := fun parts req => do
     if path == "account" then
       let page ← match p with
         | some actor =>
-          let message := match req.line.uri.query.get "ok", req.line.uri.query.get "error" with
+          let flash := match req.line.uri.query.get "ok", req.line.uri.query.get "error" with
             | some m, _ => some ("ok", m)
             | _, some m => some ("error", m)
             | _, _ => none
-          accountPage root actor message
+          accountPage root actor flash
         | none => pure <|
-          let message := if req.line.uri.query.get "registered" == some "1" then some ("ok", "Account created. Sign in with your new login.")
+          let flash := if req.line.uri.query.get "registered" == some "1" then some ("ok", "Account created. Sign in with your new login.")
             else if req.line.uri.query.get "signedout" == some "1" then some ("ok", "You are signed out.") else none
-          signInPage nextParam message
+          signInPage nextParam flash
       return some (← (noCache Response.ok).html page)
     let some actor := p | return some (← (noCache Response.unauthorized).text "Sign in required")
     return some (← (noCache Response.ok).json (toJson actor.user).compress)
@@ -279,7 +305,7 @@ def accountEndpoint (root : System.FilePath) : Endpoint := fun parts req => do
       let out := noCache (Response.withStatus status)
       let out := if e == .throttled then out.header! "Retry-After" "60" else out
       if browser then return some (← out.html (registerPage next (some e) name))
-      return some (← out.json (Lean.Json.mkObj [("error", toJson e.message)]).compress)
+      return some (← out.json (Lean.Json.mkObj [("error", toJson e.«message»)]).compress)
   match ← Auth.login root name password with
   | .denied =>
     if browser then

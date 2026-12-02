@@ -758,7 +758,8 @@ async function shareForm() {
   whole.checked = !zoom;
   const scope = zoom ? el("label", { class: "check" }, whole, " The whole notebook, not just this row") : null;
   const address = el("code", { class: "address" });
-  const update = () => { address.textContent = "/" + (select.value ? select.value + "/" : "") + (name.value || "…"); };
+  const update = () => { address.textContent = !select.value && name.value === "index" ? "/ (the front page)"
+    : "/" + (select.value ? select.value + "/" : "") + (name.value || "…"); };
   select.addEventListener("change", update); name.addEventListener("input", update); update();
   const form = el("form", { class: "share-form", onsubmit: async e => {
     e.preventDefault();
@@ -789,6 +790,15 @@ function showSharing() {
       title: others.length ? "Ask everyone who has edited this notebook to agree to share it publicly"
         : "Put this notebook on the public site" }, "Share publicly"));
   } else bar.replaceChildren();
+  // The pages this notebook has put on the site, each of which anyone who has edited it can take down.
+  const published = sharing.published || [];
+  if (published.length) {
+    const list = el("span", { class: "published" }, "Public at");
+    for (const p of published) list.append(" ", el("a", { href: "/" + (p === "index" ? "" : p), target: "_blank" }, "/" + (p === "index" ? "" : p)),
+      el("button", { type: "button", class: "link", title: "Take this page off the site",
+        onclick: () => share("unpublish", { page: p }) }, "take down"));
+    bar.prepend(list);
+  }
   const parts = [];
   if (sharing.proposed) {
     const approved = members.filter(m => m.approved).map(m => m.login);

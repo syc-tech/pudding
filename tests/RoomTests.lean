@@ -184,13 +184,29 @@ def main : IO Unit := IO.FS.withTempDir fun root => do
   check problem.isSome "a global page cannot take a user's name"
   let (_, problem) ← Room.share root room (admin.id, "root-admin") (.propose "" "about" "")
   check problem.isNone s!"an administrator publishes /about: {problem}"
+  check (room.published == #["ada/euler.html"]) "the notebook remembers what it published"
+  -- The site's front page is the global page `index`, for administrators only.
+  let (_, problem) ← Room.share root room (admin.id, "root-admin") (.propose "" "index" "")
+  check problem.isNone s!"an administrator can propose the front page: {problem}"
+  let (_, problem) ← Room.share root room adaU (.propose "" "index" "")
+  check problem.isSome "only administrators set the front page"
   -- A decline ends a proposal.
   let (r5, _) ← Room.share root r4 boU .decline
   room := r5
   check room.proposal.isNone "declined"
+  -- Taking a page down needs no agreement: Bo edited the notebook, so Bo can take /ada/euler down.
+  let stranger ← Auth.addUser root "cy" .editor "a long enough password"
+  let (_, problem) ← Room.share root room (stranger.id, "cy") (.unpublish "ada/euler")
+  check problem.isSome "someone who neither edited it nor owns /ada cannot take it down"
+  let (r6, problem) ← Room.share root room boU (.unpublish "ada/euler")
+  room := r6
+  check (problem.isNone && room.published.isEmpty) s!"Bo took it down: {problem}"
+  let gone ← Room.publicPages root
+  check (!(gone.any (·.path == "ada/euler.html"))) "no longer on the site"
   -- Removing a row removes the rows below it.
   room := Room.submit room 50 { site := 1, seq := 11, changes := #[{ kind := some (.remove "intro") }] }
   check room.rows.isEmpty "removed with its children"
   room ← Room.save room "editor"
   check (← Room.load root "ideas").rows.isEmpty "removed in the database too"
+  check (← Room.load root "ideas").published.isEmpty "what the notebook published is saved"
   IO.println "room tests passed"

@@ -157,6 +157,13 @@ r = await fetch(base + "/_pudding/fonts/" + font);
 const want = (await import("node:fs")).readFileSync(join(here, "..", "core", "editor", "vendor", "fonts", font));
 if (r.headers.get("content-type") !== "font/woff2" || Buffer.compare(Buffer.from(await r.arrayBuffer()), want) !== 0) fail("font");
 for (const f of ["katex.min.js", "penrose.js", "page.js"]) if (!(await fetch(base + "/_pudding/" + f)).ok) fail(f);
+// Anyone who edited the notebook can take its page down again, without asking the others.
+if (JSON.stringify(shared.sharing.published) !== '["ada/first"]') fail(`the notebook's pages: ${JSON.stringify(shared.sharing)}`);
+r = await shareAs(later, "unpublish", { page: "ada/first" });
+if (r.status !== 204) fail(`unpublish: ${r.status} ${await r.text()}`);
+if ((await fetch(base + "/ada/first")).status !== 404) fail("still public after it was taken down");
+await sleep(200);
+if ((later.events.filter(e => e.sharing).pop().sharing.published || []).length) fail("the notebook still lists the page");
 // A token can be exchanged for a new one; the old one then stops working.
 r = await fetch(base + "/api/auth/refresh", { method: "POST", headers: later.auth });
 if (!r.ok) fail(`refresh: ${r.status}`);
@@ -174,5 +181,5 @@ if (r.headers.get("access-control-allow-origin")) fail("cors for another origin"
 later.cancel();
 cleanup();
 console.log("editor over HTTP: two browsers converged, edits saved, a restart kept them, access was checked, " +
-  "a page was published with local math, tokens refresh, and CORS allows only the listed origin");
+  "a page was published with local math and taken down, tokens refresh, and CORS allows only the listed origin");
 process.exit(0);

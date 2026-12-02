@@ -138,6 +138,11 @@ def endpoint (root : System.FilePath) : Endpoint := fun parts req => do
       let site ← withRoom root notebook fun room =>
         pure ({ room with nextSite := room.nextSite + 1 }, room.nextSite)
       (← openRooms).atomically (modify fun st => { st with owners := st.owners.insert (notebook, site) p.user.id })
+      -- Pages may have been taken down elsewhere, such as from the account page.
+      let live := (← Room.publicPages root).map (·.path)
+      withRoom root notebook fun room =>
+        let kept := room.published.filter live.contains
+        pure (if kept.size == room.published.size then room else { room with published := kept, metaDirty := true }, ())
       let welcome ← withRoom root notebook fun room =>
         pure (room, (Room.welcome room site, Room.sharingEvent room, room.events.size))
       let builder := (Response.ok.header! "Content-Type" "application/x-protobuf").header! "Cache-Control" "no-store"
@@ -178,7 +183,8 @@ def endpoint (root : System.FilePath) : Endpoint := fun parts req => do
         | "propose" => pure (Room.ShareAction.propose (field "space") (field "page") (field "root"))
         | "approve" => pure .approve
         | "decline" => pure .decline
-        | _ => return some (← Response.badRequest.text "Expected propose, approve or decline")
+        | "unpublish" => pure (Room.ShareAction.unpublish (field "page"))
+        | _ => return some (← Response.badRequest.text "Expected propose, approve, decline or unpublish")
       let problem ← withRoom root notebook fun room => Room.share root room (p.user.id, p.user.login) action
       (← roomsChanged).notify
       match problem with

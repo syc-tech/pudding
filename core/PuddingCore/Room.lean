@@ -62,6 +62,8 @@ structure Room where
   /-- Everyone who has edited the notebook, by user id and login. Sharing it publicly needs all of them. -/
   members : Array (String × String) := #[]
   proposal : Option Proposal := none
+  /-- The addresses of the pages this notebook published, such as `ada/notes.html`. -/
+  published : Array String := #[]
   /-- The sharing state changed and is not saved yet. -/
   metaDirty : Bool := false
 
@@ -89,6 +91,9 @@ def load (root : System.FilePath) (notebook : String) : IO Room := do
       if name == "meta/proposal" then
         room := { room with proposal := (decode t.value : Except String Proposal).toOption }
         continue
+      if name == "meta/published" then
+        room := { room with published := (decode t.value : Except String (Array String)).toOption.getD #[] }
+        continue
       let some id := (name.dropPrefix "row/").toString |> fun s => if name.startsWith "row/" then some s else none
         | continue
       let .ok (row : Outline.Row) := decode t.value | continue
@@ -115,7 +120,8 @@ def sharingEvent (room : Room) (news : String := "") (pages : Array String := #[
   let proposer := (room.proposal.bind fun p => (room.members.find? (·.1 == p.proposer)).map (·.2)).getD ""
   let members : Array Wire.Member := room.members.map fun (id, login) => { id, login, approved := approvals.contains id }
   let (space, page, root) := (room.proposal.map fun p => (p.space, p.page, p.root)).getD ("", "", "")
-  let sharing : Wire.Sharing := { members, proposed := room.proposal.isSome, proposer, news, pages, space, page, root }
+  let published := room.published.map fun p => (p.dropEnd 5).toString
+  let sharing : Wire.Sharing := { members, proposed := room.proposal.isSome, proposer, news, pages, space, page, root, published }
   { kind := some (.sharing sharing) }
 
 /-- The content of a page as it would be shared. -/
@@ -149,6 +155,30 @@ def publishPage (root : System.FilePath) (author : String) (page : Page) : IO (E
   let remove := (old.filter (fun p => p.path == page.path && p != page)).map encode
   if old.contains page then return .ok head.id
   let tx : Transaction := { base := head.id, «message» := s!"Publish {page.path}", changes := #[⟨publicScope, #[encode page], remove⟩] }
+  match ← publish root author tx with
+  | .ok id => return .ok id
+  | .error e => return .error s!"{repr e}"
+
+/-- The namespace of a page's address: the part before the first `/`, or "" for the global one. -/
+def spaceOf (path : String) : String :=
+  match path.splitOn "/" with
+  | [_] => ""
+  | space :: _ => space
+  | [] => ""
+
+/-- Every page on the site. -/
+def publicPages (root : System.FilePath) : IO (Array Page) := do
+  let state ← (← Version.current root).state (· == publicScope)
+  return (state.query Page publicScope).toOption.getD #[]
+
+/-- Take a page off the site. -/
+def unpublishPage (root : System.FilePath) (author path : String) : IO (Except String String) := do
+  let head ← Version.current root
+  let state ← head.state (· == publicScope)
+  let old := (state.query Page publicScope).toOption.getD #[]
+  let remove := (old.filter (·.path == path)).map encode
+  if remove.isEmpty then return .ok head.id
+  let tx : Transaction := { base := head.id, «message» := s!"Unpublish {path}", changes := #[⟨publicScope, #[], remove⟩] }
   match ← publish root author tx with
   | .ok id => return .ok id
   | .error e => return .error s!"{repr e}"
@@ -270,7 +300,8 @@ def save (room : Room) (author : String) : IO Room := do
     | none => ⟨scope, pointerOf id, none⟩
   let moves := if !room.metaDirty then moves else moves ++ #[
     ⟨scope, "meta/members", some { value := encode room.members }⟩,
-    ⟨scope, "meta/proposal", room.proposal.map fun p => { value := encode p }⟩]
+    ⟨scope, "meta/proposal", room.proposal.map fun p => { value := encode p }⟩,
+    ⟨scope, "meta/published", some { value := encode room.published }⟩]
   let tx : Transaction := { base := room.base, «message» := s!"Edit {room.notebook}", changes := #[], moves := some moves }
   match ← publish room.root author tx with
   | .ok id =>
@@ -283,10 +314,15 @@ inductive ShareAction where
   /-- Propose sharing a page: where it goes, its name, and the row it shows ("" for the whole notebook). -/
   | propose (space page root : String)
   | approve | decline
+  /-- Take a page this notebook published off the site. Anyone who has edited the notebook may, since
+  sharing needs everyone's agreement and they no longer agree. -/
+  | unpublish (path : String)
 
 /-- Whether a page name is allowed in a namespace. In the global namespace a page's name is the first part
 of its address, so it must not be a user's or group's name, or a path of the site itself. -/
 def checkPage (root : System.FilePath) (space page : String) : IO (Option String) := do
+  -- The global page `index` is the site's front page, at `/`.
+  if space.isEmpty && page == "index" then return none
   unless Auth.validName page || (!page.isEmpty && !space.isEmpty && page.all fun c => c.isAlphanum || c == '-' || c == '_') do
     return some "Use a page name of lowercase letters, digits, hyphens and underscores."
   if space.isEmpty then
@@ -318,6 +354,17 @@ def share (root : System.FilePath) (room : Room) (user : String × String) (acti
     let p := if p.approvals.contains user.1 then p else { p with approvals := p.approvals.push user.1 }
     room := { room with proposal := some p, metaDirty := true }
     room := { room with events := room.events.push (sharingEvent room s!"{user.2} approved.") }
+  | .unpublish path, _ =>
+    let path := if path.endsWith ".html" then path else path ++ ".html"
+    let member := room.members.any (·.1 == user.1) && room.published.contains path
+    unless member || (← Auth.canPublish root user.1 (spaceOf path)) do
+      return (room, some "Only people who have edited this notebook, or who can publish there, can take it down.")
+    match ← unpublishPage root user.1 path with
+    | .error e => return (room, some e)
+    | .ok _ =>
+      room := { room with published := room.published.erase path, metaDirty := true }
+      room := { room with events := room.events.push (sharingEvent room s!"{user.2} took /{(path.dropEnd 5).toString} off the site.") }
+      return (room, none)
   | .decline, none => return (room, some "Nothing has been proposed.")
   | .decline, some _ =>
     unless room.members.any (·.1 == user.1) do return (room, some "Only people who have edited this notebook take part.")
@@ -331,7 +378,8 @@ def share (root : System.FilePath) (room : Room) (user : String × String) (acti
       let page := proposed room p
       match ← publishPage root user.1 page with
       | .ok _ =>
-        room := { room with proposal := none, metaDirty := true }
+        let published := if room.published.contains page.path then room.published else room.published.push page.path
+        room := { room with proposal := none, published, metaDirty := true }
         room := { room with events := room.events.push (sharingEvent room "Everyone agreed, so it is now public." #[(page.path.dropEnd 5).toString]) }
       | .error e => return (room, some e)
   return (room, none)

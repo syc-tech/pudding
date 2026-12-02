@@ -65,3 +65,6 @@ button.link { font: inherit; font-size: .82rem; background: none; border: 0; col
 form.inline { display: flex; gap: .5rem; margin: .5rem 0 0; }
 form.inline input { flex: 1; }
 .signout { margin-top: 1.75rem; }
+.links.pages li { display: flex; align-items: center; gap: .5rem; }
+.links.pages li > a { flex: 1; }
+.links.pages form { display: block; }

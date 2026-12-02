@@ -177,6 +177,7 @@ message Sharing {
   string space = 6;
   string page = 7;
   string root = 8;
+  repeated string published = 9;
 }
 
 oneof EventKind {

@@ -31,6 +31,11 @@ button { font: inherit; }
 .bar button:hover, .bar .account:hover { background: var(--hover); }
 .bar button.primary { color: var(--accent-text); background: var(--accent); border-color: var(--accent); }
 #sharing:empty { display: none; }
+#sharing { display: flex; align-items: center; gap: .6rem; }
+#sharing .published { color: var(--muted); font-size: 13px; white-space: nowrap; }
+#sharing .published a { color: var(--accent); }
+.bar #sharing button.link { border: 0; padding: 0 .2rem; color: var(--muted); font-size: 12px; text-decoration: underline; background: none; }
+.bar #sharing button.link:hover { color: var(--bad); }
 
 /* The page: an outline that reads like a document. */
 main, #preview { max-width: 44rem; margin: 2.5rem auto 4rem; padding: 0 1.5rem; }
