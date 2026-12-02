@@ -134,7 +134,8 @@ def compose (children : Children) : Nat → Env → List String → String → R
       | some n => ((named n).map (·.1)) == some k &&
         (onOwnLine.contains n || (inText.contains n && (asInlines blocks).isSome))
       | none => false
-    let listed := (composed.filter fun (k, r, b) => !placed k r b).map fun (_, _, b) => (⟨none, b⟩ : Item Block)
+    -- Empty rows are left out, so they do not show as empty bullets.
+    let listed := (composed.filter fun (k, r, b) => !placed k r b && !b.isEmpty).map fun (_, _, b) => (⟨none, b⟩ : Item Block)
     fillBlocks env place row.body.toList ++ (if listed.isEmpty then #[] else #[.list none true listed])
 
 /-- The rows of one outline, keyed by id. -/

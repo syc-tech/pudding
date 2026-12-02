@@ -126,6 +126,10 @@ def endpoint (root : System.FilePath) : Endpoint := fun parts req => do
   | ["editor", notebook] =>
     unless validNotebook notebook do return some (← Response.notFound.text "No such notebook")
     return some (← Response.ok.html (page notebook))
+  | ["api", "editor", "namespaces"] =>
+    -- Where the signed-in user may publish: their own namespace, their groups', and "" (global) for admins.
+    let some p ← requestPrincipal root req | return some (← Response.unauthorized.text "Sign in required")
+    return some (← Response.ok.json (Lean.toJson (← Auth.namespaces root p.user)).compress)
   | ["api", "editor", notebook, action] =>
     unless validNotebook notebook do return some (← Response.notFound.text "No such notebook")
     let some p ← requestPrincipal root req | return some (← Response.unauthorized.text "Sign in required")
@@ -168,10 +172,12 @@ def endpoint (root : System.FilePath) : Endpoint := fun parts req => do
       unless sameOrigin req || (header? req (.ofString! "authorization")).isSome do
         return some (← Response.forbidden.text "Invalid request origin")
       let some text ← readTextBody req.body 1000 | return some (← Response.badRequest.text "Invalid request")
-      let action ← match (Lean.Json.parse text >>= (·.getObjValAs? String "action")).toOption with
-        | some "propose" => pure Room.ShareAction.propose
-        | some "approve" => pure .approve
-        | some "decline" => pure .decline
+      let json := (Lean.Json.parse text).toOption.getD .null
+      let field := fun (k : String) => (json.getObjValAs? String k).toOption.getD ""
+      let action ← match field "action" with
+        | "propose" => pure (Room.ShareAction.propose (field "space") (field "page") (field "root"))
+        | "approve" => pure .approve
+        | "decline" => pure .decline
         | _ => return some (← Response.badRequest.text "Expected propose, approve or decline")
       let problem ← withRoom root notebook fun room => Room.share root room (p.user.id, p.user.login) action
       (← roomsChanged).notify

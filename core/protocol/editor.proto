@@ -147,6 +147,11 @@ message Sharing {
   // What happened last, for everyone to see.
   string news = 4;
   repeated string pages = 5;
+  // Where the proposed page goes: a user's or group's namespace, or "" for the global one; its name; and
+  // the row it shows with everything below, or "" for the whole notebook.
+  string space = 6;
+  string page = 7;
+  string root = 8;
 }
 message Event {
   oneof kind {

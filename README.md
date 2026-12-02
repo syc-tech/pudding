@@ -433,11 +433,26 @@ works. Hovering a row shows **name**, to name it for `[[name]]`. **Preview**
 shows the row you are in with its named rows in place. `/editor` lists the
 notebooks.
 
+**Datasets and charts.** A ` ```dataset name=sales ` block holds CSV whose first
+row names the columns. It is stored as a structured dataset and shown as a
+table that folds away. A ` ```chart ` block with `type: bar` (or `line`,
+`scatter`), `data: sales`, `x: month`, `y: revenue` and an optional `title`
+draws that dataset, in the editor and on published pages, with
+`core/editor/charts.js`.
+
 **Sharing publicly needs everyone.** Whoever edits a notebook is one of its
-members. Any member can propose sharing it; it is published, each top-level row
-as a page at `NOTEBOOK/NAME.html`, only when every member has approved, and
-anyone declining ends the proposal. Approvals are for the content as it was, so
-an edit before everyone agrees asks everyone to approve again. Math is typeset with KaTeX and diagrams are drawn with Penrose.
+members. Any member can propose sharing it, the whole notebook or the row they
+are in, as a named page; it is published only when every member has approved,
+and anyone declining ends the proposal. Approvals are for the content as it
+was, so an edit before everyone agrees asks everyone to approve again.
+
+**Namespaces.** A page goes at `/USER/PAGE`, `/GROUP/PAGE`, or `/PAGE` in the
+site's own namespace, which only administrators can publish to; `/USER` and
+`/GROUP` list their pages. Users and groups share one set of names, and paths
+of the site itself, such as `account`, `api` and `editor`, are reserved. Anyone
+can create a group on their account page; its owners add members, remove them
+and make them owners, and its members can publish to it. Published pages have
+their own stylesheet, and work without a network. Math is typeset with KaTeX and diagrams are drawn with Penrose.
 Both are built into the program, with KaTeX's fonts, so neither the editor nor
 published pages load anything from another site, and `pudding render` copies
 them next to the pages. Their addresses carry a version, so browsers keep them

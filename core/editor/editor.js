@@ -146,7 +146,47 @@ const blockRenderers = {
   "Pudding.Block.define": v => el("div", { class: "define" }, "defines " + ctorOf(arg(v, "definition")).name.split(".").pop()),
   "Pudding.Block.hole": v => el("div", { class: "hole block" }, str(arg(v, "name"))),
   "Pudding.Block.raw": v => el("pre", { class: "raw" }, str(arg(v, "source"))),
+  "Pudding.Block.dataset": v => datasetTable(str(arg(v, "name")), items(arg(v, "columns")).map(str),
+    items(arg(v, "rows")).map(r => items(r).map(str))),
+  "Pudding.Block.chart": v => chartFigure(str(arg(v, "kind")), str(arg(v, "dataset")), str(arg(v, "x")),
+    str(arg(v, "y")), str(arg(v, "title"))),
 };
+
+// A dataset folds away to one line: its name, how many rows, and its columns.
+function datasetTable(name, columns, data) {
+  return el("details", { class: "dataset" },
+    el("summary", {}, el("strong", {}, name), ` · ${data.length} row${data.length === 1 ? "" : "s"} · ${columns.join(", ")}`),
+    el("div", { class: "scroll" }, el("table", {},
+      el("thead", {}, el("tr", {}, columns.map(c => el("th", {}, c)))),
+      el("tbody", {}, data.map(r => el("tr", {}, r.map(c => el("td", {}, c))))))));
+}
+
+// Find a dataset by name anywhere in the notebook.
+function findDataset(name) {
+  const search = bs => {
+    for (const b of bs || []) {
+      const c = ctorOf(b);
+      if (!c) continue;
+      if (c.name === "Pudding.Block.dataset" && str(arg(b, "name")) === name)
+        return { columns: items(arg(b, "columns")).map(str), rows: items(arg(b, "rows")).map(r => items(r).map(str)) };
+      for (const a of c.args || []) { const found = search(items(a.value)); if (found) return found; }
+    }
+    return null;
+  };
+  for (const r of rows.values()) { const found = search(r.blocks); if (found) return found; }
+  return null;
+}
+
+function chartFigure(kind, dataset, x, y, title) {
+  const figure = el("figure", { class: "chart" });
+  const data = findDataset(dataset);
+  const drawn = data ? window.PuddingCharts.draw({ kind, columns: data.columns, rows: data.rows, x, y, title })
+    : `There is no dataset named "${dataset}" in this notebook.`;
+  if (typeof drawn === "string") figure.append(el("p", { class: "chart-problem" }, drawn));
+  else figure.append(drawn);
+  figure.append(el("figcaption", {}, title || `${y} by ${x}`));
+  return figure;
+}
 
 // A constructor with no renderer of its own is shown with its fields, so new kinds of content still appear.
 function generic(v, env) {
@@ -201,11 +241,30 @@ function ancestors(id) {
   return chain;
 }
 
-// A short plain-text label for a row, for breadcrumbs.
+// A short label for a row, for breadcrumbs: its first line, with math typeset.
 function label(id) {
-  const text = rows.get(id).text.toString().split("\n").find(l => l.trim()) || "Untitled";
-  const plain = text.replace(/^#+\s*/, "").replace(/[*_`$\[\]]/g, "").trim();
-  return plain.length > 40 ? plain.slice(0, 39) + "…" : plain || "Untitled";
+  const line = (rows.get(id).text.toString().split("\n").find(l => l.trim()) || "").replace(/^#+\s*/, "");
+  if (!line.trim()) return document.createTextNode("Untitled");
+  const out = el("span", { class: "crumb-label" });
+  let length = 0;
+  // Text and `$…$` math alternate; other Markdown marks are dropped.
+  for (const [i, part] of line.split(/(\$[^$]+\$)/).entries()) {
+    if (length > 40) { out.append("…"); break; }
+    if (i % 2 === 1) { out.append(renderMath(part.slice(1, -1), false, definitions(id))); length += part.length / 2; }
+    else {
+      const plain = part.replace(/[*_`\[\]]/g, "");
+      const room = 40 - length;
+      out.append(plain.length > room ? plain.slice(0, room) + "…" : plain);
+      length += plain.length;
+    }
+  }
+  return out;
+}
+
+// A plain-text label, where text is needed.
+function plainLabel(id) {
+  const line = (rows.get(id).text.toString().split("\n").find(l => l.trim()) || "Untitled").replace(/^#+\s*/, "");
+  return line.replace(/[*_`$\[\]]/g, "").trim().slice(0, 40) || "Untitled";
 }
 
 /** Draw the outline again, and keep editing the same row with the cursor where it was. */
@@ -439,7 +498,7 @@ let dragging = null;
 function dragStart(e, id) {
   dragging = id;
   e.dataTransfer.effectAllowed = "move";
-  e.dataTransfer.setData("text/plain", label(id));
+  e.dataTransfer.setData("text/plain", plainLabel(id));
   rows.get(id).element.classList.add("dragging");
 }
 function dragEnd() {
@@ -493,6 +552,8 @@ const starters = {
   paragraph: "", heading: "# ", code: "```\n\n```", rule: "---", quote: "> ", list: "- ",
   table: "| a | b |\n| - | - |\n|  |  |", diagram: "```penrose\n\n```", define: "```latex-macros\n\n```",
   hole: "[[name]]", raw: "",
+  dataset: "```dataset name=data\nlabel,value\na,1\nb,2\n```",
+  chart: "```chart\ntype: bar\ndata: data\nx: label\ny: value\n```",
 };
 
 function blockKinds() {
@@ -591,7 +652,7 @@ function apply(event) {
   } else if (event.rendered) {
     const r = rows.get(event.rendered.row);
     if (r) { r.blocks = event.rendered.blocks; showRow(event.rendered.row); }
-    // Rows below may use this row's definitions.
+    // Rows below may use this row's definitions, and charts anywhere may use its datasets.
     for (const [id] of rows) if (id !== event.rendered.row && id !== focused) showRow(id);
   } else if (event.sharing) {
     sharing = event.sharing;
@@ -674,11 +735,46 @@ document.getElementById("compose").addEventListener("click", async () => {
 let me = null;            // the signed-in user
 let sharing = null;       // the latest sharing state from the server
 
-async function share(action) {
+async function share(action, details = {}) {
   await flush();
   const r = await fetch(api + "/share", withAuth({ method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action }) }));
-  if (!r.ok) say(await r.text(), true);
+    body: JSON.stringify({ action, ...details }) }));
+  if (!r.ok) { say(await r.text(), true); return false; }
+  return true;
+}
+
+// A page name from some text: lowercase words joined by hyphens.
+const slug = text => text.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60);
+
+// Where and what to share: a namespace, a page name, and the whole notebook or the row zoomed into.
+async function shareForm() {
+  const banner = document.getElementById("proposal");
+  const r = await fetch(server + "/api/editor/namespaces", withAuth());
+  const spaces = r.ok ? await r.json() : [me.login];
+  const select = el("select", { "aria-label": "Namespace" }, spaces.map(s => el("option", { value: s }, s ? "/" + s + "/" : "/ (the site)")));
+  const start = zoom ? plainLabel(zoom) : notebook;
+  const name = el("input", { value: slug(start) || notebook, "aria-label": "Page name", pattern: "[a-z0-9_-]+", required: "" });
+  const whole = el("input", { type: "checkbox" });
+  whole.checked = !zoom;
+  const scope = zoom ? el("label", { class: "check" }, whole, " The whole notebook, not just this row") : null;
+  const address = el("code", { class: "address" });
+  const update = () => { address.textContent = "/" + (select.value ? select.value + "/" : "") + (name.value || "…"); };
+  select.addEventListener("change", update); name.addEventListener("input", update); update();
+  const form = el("form", { class: "share-form", onsubmit: async e => {
+    e.preventDefault();
+    const ok = await share("propose", { space: select.value, page: name.value, root: zoom && !whole.checked ? zoom : "" });
+    if (ok) banner.hidden = true;
+  } },
+    el("strong", {}, "Share publicly"),
+    el("div", { class: "fields" }, select, name),
+    scope,
+    el("div", { class: "who" }, "It will be at ", address, (sharing.members || []).length > 1
+      ? " once everyone who has edited this notebook agrees." : "."),
+    el("button", { class: "primary", type: "submit" }, (sharing.members || []).length > 1 ? "Propose" : "Share"),
+    el("button", { type: "button", onclick: () => { banner.hidden = true; } }, "Cancel"));
+  banner.replaceChildren(form);
+  banner.hidden = false;
+  name.focus();
 }
 
 function showSharing() {
@@ -689,7 +785,7 @@ function showSharing() {
   const mine = members.find(m => m.id === me.id);
   const others = members.filter(m => m.id !== me.id);
   if (!sharing.proposed) {
-    bar.replaceChildren(el("button", { type: "button", onclick: () => share("propose"),
+    bar.replaceChildren(el("button", { type: "button", onclick: () => shareForm(),
       title: others.length ? "Ask everyone who has edited this notebook to agree to share it publicly"
         : "Put this notebook on the public site" }, "Share publicly"));
   } else bar.replaceChildren();
@@ -698,7 +794,8 @@ function showSharing() {
     const approved = members.filter(m => m.approved).map(m => m.login);
     const waiting = members.filter(m => !m.approved).map(m => m.login);
     parts.push(el("div", { class: "who" },
-      el("strong", {}, `${sharing.proposer || "Someone"} proposed sharing this notebook publicly.`), " ",
+      el("strong", {}, `${sharing.proposer || "Someone"} proposed sharing ${sharing.root ? "a row of this notebook" : "this notebook"} publicly as `),
+      el("code", { class: "address" }, "/" + (sharing.space ? sharing.space + "/" : "") + sharing.page), ". ",
       el("span", { class: "people" }, approved.length ? `Approved: ${approved.join(", ")}.` : "",
         waiting.length ? ` Waiting for ${waiting.join(", ")}.` : "")));
     if (mine && !mine.approved) parts.push(el("button", { class: "primary", type: "button", onclick: () => share("approve") }, "Approve"));

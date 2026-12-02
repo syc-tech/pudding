@@ -1,5 +1,6 @@
 import MD4Lean
 import PuddingCore.Content
+import PuddingCore.Data
 
 namespace Pudding.Markdown
 
@@ -77,6 +78,7 @@ private def fenced (info body : String) : Option Block :=
   | some "latex-macros" => some (.define (.macros body))
   | some "penrose-domain" => some (.define (.domain body))
   | some "penrose-style" => some (.define (.style body))
+  | some "dataset" | some "chart" => Data.fenced info body
   | _ => none
 
 private partial def readBlock (outline : Bool) : MD4Lean.Block → Except String Block
@@ -193,6 +195,8 @@ private partial def writeBlock : Block → String
   | .define (.macros tex) => fence "latex-macros" tex
   | .define (.domain s) => fence "penrose-domain" s
   | .define (.style s) => fence "penrose-style" s
+  | .dataset name columns rows => fence ("dataset name=" ++ name) (Data.datasetBody columns rows)
+  | .chart kind dataset x y title => fence "chart" (Data.chartBody kind dataset x y title)
   | .hole name => "[[" ++ name ++ "]]"
   | .raw source => source
 where

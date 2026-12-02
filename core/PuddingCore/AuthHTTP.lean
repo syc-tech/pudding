@@ -125,17 +125,43 @@ private def registerPage (next : String) (error : Option Auth.RegistrationError 
   "<button class=\"primary\">Create account</button></form>" ++
   s!"<p class=\"switch\">Already have an account? <a href=\"/account?next={encodeNext next}\">Sign in</a></p>"
 
-private def accountPage (actor : Auth.Principal) : String :=
+/-- A group, with its members; owners can change it. -/
+private def groupCard (root : System.FilePath) (actor : Auth.Principal) (g : Auth.Group) : IO String := do
+  let owner := g.owners.contains actor.user.id || actor.user.role == .admin
+  let mut people := ""
+  for id in g.members do
+    let login := escHtml (← Auth.loginOf root id)
+    let tag := if g.owners.contains id then " <span class=\"role\">Owner</span>" else ""
+    let actions := if !owner then "" else
+      (if g.owners.contains id then "" else
+        s!"<button name=\"action\" value=\"owner\" class=\"link\" form=\"g-{g.name}-{login}\">Make owner</button>") ++
+      s!"<button name=\"action\" value=\"remove\" class=\"link\" form=\"g-{g.name}-{login}\">Remove</button>" ++
+      s!"<form id=\"g-{g.name}-{login}\" method=\"post\" action=\"/account/groups/{g.name}\" hidden><input type=\"hidden\" name=\"login\" value=\"{login}\"></form>"
+    people := people ++ s!"<li><span>{login}{tag}</span><span class=\"actions\">{actions}</span></li>"
+  let add := if !owner then "" else
+    s!"<form class=\"inline\" method=\"post\" action=\"/account/groups/{g.name}\"><input type=\"hidden\" name=\"action\" value=\"add\">" ++
+    "<input name=\"login\" placeholder=\"login\" aria-label=\"Login to add\" autocapitalize=\"none\" required><button class=\"secondary\">Add</button></form>"
+  return s!"<section class=\"group\"><h3>{escHtml g.name} <a class=\"space\" href=\"/{escHtml g.name}\">/{escHtml g.name}</a></h3><ul class=\"people\">{people}</ul>{add}</section>"
+
+private def accountPage (root : System.FilePath) (actor : Auth.Principal) (message : Option (String × String) := none) : IO String := do
   let login := escHtml actor.user.login
   let role := match actor.user.role with | .admin => "Administrator" | .editor => "Editor" | .reader => "Reader"
-  accountLayout "Your account" (signedIn := true) <|
-  "<h1>Your account</h1>" ++
+  let mine := (← Auth.groups root).filter (·.members.contains actor.user.id)
+  let mut cards := ""
+  for g in mine do cards := cards ++ (← groupCard root actor g)
+  return accountLayout "Your account" (signedIn := true) <|
+  "<h1>Your account</h1>" ++ (message.map fun (kind, text) => notice kind (escHtml text)).getD "" ++
   s!"<div class=\"who\"><span class=\"avatar\" aria-hidden=\"true\">{(login.take 1).toString}</span><div><strong>{login}</strong><br><span class=\"role\">{role}</span></div></div>" ++
   "<ul class=\"links\"><li><a href=\"/editor\">Notebooks<span>" ++
   (if actor.canEdit then "Write, edit together and publish" else "Read notebooks") ++ "</span></a></li>" ++
-  "<li><a href=\"/\">The site<span>Published pages</span></a></li></ul>" ++
+  s!"<li><a href=\"/{login}\">Your pages<span>Published at /{login}/…</span></a></li></ul>" ++
   (if actor.canEdit then "" else "<p class=\"hint\">You can read notebooks. Ask an administrator if you need to edit.</p>") ++
-  "<form method=\"post\" action=\"/account/logout\"><button class=\"secondary\">Sign out</button></form>"
+  (if actor.user.role == .admin then "<p class=\"hint\">As an administrator you can also publish to the site's own addresses, such as /about.</p>" else "") ++
+  "<h2>Groups</h2><p class=\"hint\">A group has its own address for pages, like /physics-club/notes. Its members can publish there.</p>" ++
+  cards ++
+  "<form class=\"inline\" method=\"post\" action=\"/account/groups\"><input name=\"name\" placeholder=\"new-group\" aria-label=\"New group name\" " ++
+  "pattern=\"[a-z0-9_\\-]+\" maxlength=\"64\" autocapitalize=\"none\" required><button class=\"secondary\">Create group</button></form>" ++
+  "<form method=\"post\" action=\"/account/logout\" class=\"signout\"><button class=\"secondary\">Sign out</button></form>"
 
 private def adminCommand (j : Lean.Json) : Except String Auth.Administration := do
   let name ← j.getObjValAs? String "login"
@@ -149,6 +175,27 @@ private def adminCommand (j : Lean.Json) : Except String Auth.Administration := 
 
 def accountEndpoint (root : System.FilePath) : Endpoint := fun parts req => do
   let path := String.intercalate "/" parts.toList
+  -- Creating and changing groups, from the account page.
+  if parts[0]? == some "account" && parts[1]? == some "groups" && req.line.method == .post then
+    unless ← trustedHost req do return some (← Response.forbidden.text "Invalid host")
+    unless ← sameOrigin req do return some (← Response.forbidden.text "Invalid request origin")
+    let some actor ← requestPrincipal root req | return some (← ((Response.withStatus .seeOther).header! "Location" "/account").text "")
+    let some text ← readTextBody req.body 4096 | return some (← Response.badRequest.text "Invalid request")
+    let form := (RequestTarget.parse? ("/?" ++ text)).map (·.query)
+    let get := fun (k : String) => ((form.bind (·.get k)).getD "").trimAscii.toString
+    let result ← match parts[2]? with
+      | none => do pure ((← Auth.createGroup root actor (get "name")).map fun g => s!"Created the group {g.name}.")
+      | some name =>
+        let change := match get "action" with
+          | "remove" => Auth.GroupChange.remove (get "login")
+          | "owner" => .owner (get "login")
+          | _ => .add (get "login")
+        pure ((← Auth.changeGroup root actor name change).map fun g => s!"Updated {g.name}.")
+    -- Back to the account page, so reloading it does not send the form again.
+    let (kind, text) := match result with
+      | .ok m => ("ok", m)
+      | .error e => ("error", e)
+    return some (← ((noCache (Response.withStatus .seeOther)).header! "Location" s!"/account?{kind}={encodeNext text}").text "")
   unless ["account", "account/register", "api/auth/register", "account/login", "account/logout", "api/auth/token", "api/auth/users", "api/auth/me", "api/auth/logout", "api/auth/refresh"].contains path do return none
   unless ← trustedHost req do return some (← Response.forbidden.text "Invalid host")
   let nextParam := safeNext (req.line.uri.query.get "next")
@@ -174,9 +221,14 @@ def accountEndpoint (root : System.FilePath) : Endpoint := fun parts req => do
     unless req.line.method == .get do return some (← (Response.withStatus .methodNotAllowed).text "Use GET")
     let p ← requestPrincipal root req
     if path == "account" then
-      let page := match p with
-        | some actor => accountPage actor
-        | none =>
+      let page ← match p with
+        | some actor =>
+          let message := match req.line.uri.query.get "ok", req.line.uri.query.get "error" with
+            | some m, _ => some ("ok", m)
+            | _, some m => some ("error", m)
+            | _, _ => none
+          accountPage root actor message
+        | none => pure <|
           let message := if req.line.uri.query.get "registered" == some "1" then some ("ok", "Account created. Sign in with your new login.")
             else if req.line.uri.query.get "signedout" == some "1" then some ("ok", "You are signed out.") else none
           signInPage nextParam message

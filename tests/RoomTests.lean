@@ -140,28 +140,52 @@ def main : IO Unit := IO.FS.withTempDir fun root => do
   check ((again.rows.get? "intro").map (·.text) == some live) "reloaded text"
   check ((again.rows.get? "proof").map (·.name) == some (some "proof")) "reloaded place"
   -- Sharing publicly needs every member. Ada and Bo edit, so both must agree.
-  room := Room.submit room 45 { site := 1, seq := 20, changes := #[{ kind := some (.text { row := "proof", edits := Wire.ofEdits (Text.typeAt (room.rows.get! "proof").edits.toList 1 0 "Very ") }) }] } ("ada", "ada")
-  room := Room.submit room 46 { site := 2, seq := 21, changes := #[{ kind := some (.text { row := "intro", edits := Wire.ofEdits (Text.typeAt (room.rows.get! "intro").edits.toList 2 0 "# ") }) }] } ("bo", "bo")
+  let ada ← Auth.addUser root "ada" .editor "a long enough password"
+  let bo ← Auth.addUser root "bo" .editor "a long enough password"
+  let adaU := (ada.id, "ada")
+  let boU := (bo.id, "bo")
+  room := Room.submit room 45 { site := 1, seq := 20, changes := #[{ kind := some (.text { row := "proof", edits := Wire.ofEdits (Text.typeAt (room.rows.get! "proof").edits.toList 1 0 "Very ") }) }] } adaU
+  room := Room.submit room 46 { site := 2, seq := 21, changes := #[{ kind := some (.text { row := "intro", edits := Wire.ofEdits (Text.typeAt (room.rows.get! "intro").edits.toList 2 0 "# ") }) }] } boU
   check (room.members.map (·.2) == #["ada", "bo"]) "the people who edited are members"
-  let (r1, problem) ← Room.share root room ("ada", "ada") .propose
+  -- Where a page may go: your own namespace, your groups', and the global one only for administrators.
+  let (_, problem) ← Room.share root room adaU (.propose "bo" "x" "")
+  check problem.isSome "not in someone else's namespace"
+  let (_, problem) ← Room.share root room adaU (.propose "" "about" "")
+  check problem.isSome "the global namespace is for administrators"
+  let (r1, problem) ← Room.share root room adaU (.propose "ada" "euler" "")
   room := r1
-  check (problem.isNone && room.proposal.isSome) "proposed"
+  check (problem.isNone && room.proposal.isSome) s!"proposed: {problem}"
   -- An edit before everyone agrees clears the approvals.
-  room := Room.submit room 47 { site := 1, seq := 22, changes := #[{ kind := some (.text { row := "proof", edits := Wire.ofEdits (Text.typeAt (room.rows.get! "proof").edits.toList 1 0 "!") }) }] } ("ada", "ada")
+  room := Room.submit room 47 { site := 1, seq := 22, changes := #[{ kind := some (.text { row := "proof", edits := Wire.ofEdits (Text.typeAt (room.rows.get! "proof").edits.toList 1 0 "!") }) }] } adaU
   check ((room.proposal.map (·.approvals)) == some #[]) "an edit clears approvals"
-  let (r2, _) ← Room.share root room ("bo", "bo") .approve
+  let (r2, _) ← Room.share root room boU .approve
   room := r2
   check (room.proposal.isSome) "one approval is not enough"
   let before ← (← History.Version.current root).state (· == publicScope)
   check ((before.query Page publicScope).toOption.getD #[]).isEmpty "nothing is public yet"
-  let (r3, _) ← Room.share root room ("ada", "ada") .approve
+  let (r3, _) ← Room.share root room adaU .approve
   room := r3
   check room.proposal.isNone "everyone agreed"
   let after ← (← History.Version.current root).state (· == publicScope)
-  check (((after.query Page publicScope).toOption.getD #[]).map (·.path) == #["ideas/intro.html"]) "published once everyone agreed"
+  check (((after.query Page publicScope).toOption.getD #[]).map (·.path) == #["ada/euler.html"]) "published at /ada/euler"
+  -- A group's members can publish into its namespace; others cannot.
+  let .success _ boToken ← Auth.login root "bo" "a long enough password" | throw (IO.userError "login")
+  let some boP ← Auth.authenticate root boToken | throw (IO.userError "auth")
+  check ((← Auth.createGroup root boP "club").isOk) "a group is created"
+  check ((← Auth.createGroup root boP "ada").isOk == false) "groups and users share names"
+  let (_, problem) ← Room.share root room adaU (.propose "club" "notes" "")
+  check problem.isSome "Ada is not in the club yet"
+  check ((← Auth.changeGroup root boP "club" (.add "ada")).isOk) "Bo adds Ada"
+  let (r4, problem) ← Room.share root room adaU (.propose "club" "notes" "intro")
+  check problem.isNone s!"Ada can now publish to /club: {problem}"
+  -- An administrator can publish to the site's own addresses, but not over a user's or group's namespace.
+  let admin ← Auth.addUser root "root-admin" .admin "a long enough password"
+  let (_, problem) ← Room.share root room (admin.id, "root-admin") (.propose "" "ada" "")
+  check problem.isSome "a global page cannot take a user's name"
+  let (_, problem) ← Room.share root room (admin.id, "root-admin") (.propose "" "about" "")
+  check problem.isNone s!"an administrator publishes /about: {problem}"
   -- A decline ends a proposal.
-  let (r4, _) ← Room.share root room ("bo", "bo") .propose
-  let (r5, _) ← Room.share root r4 ("ada", "ada") .decline
+  let (r5, _) ← Room.share root r4 boU .decline
   room := r5
   check room.proposal.isNone "declined"
   -- Removing a row removes the rows below it.

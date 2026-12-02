@@ -101,6 +101,16 @@ private partial def blockHtml : Block → String
       attr "data-variation" variation ++ ">" ++ tag "pre" (esc substance) ++ "</figure>"
   | .define _ => ""
   | .raw source => tag "pre" (esc source)
+  -- A dataset folds away, and a chart is drawn from it in the browser.
+  | .dataset name columns rows =>
+    let cells := fun (cell : String) (r : Array String) => String.join (r.toList.map fun v => tag cell (esc v))
+    "<details class=\"dataset\"" ++ attr "data-name" name ++ ">" ++
+      tag "summary" (esc name ++ " · " ++ toString rows.size ++ " rows · " ++ esc (", ".intercalate columns.toList)) ++
+      tag "table" (tag "thead" (tag "tr" (cells "th" columns)) ++ tag "tbody" (String.join (rows.toList.map fun r => tag "tr" (cells "td" r)))) ++
+      "</details>"
+  | .chart kind dataset x y title =>
+    "<figure class=\"chart\"" ++ attr "data-kind" kind ++ attr "data-dataset" dataset ++ attr "data-x" x ++ attr "data-y" y ++
+      attr "data-title" title ++ ">" ++ tag "figcaption" (esc (if title.isEmpty then y ++ " by " ++ x else title)) ++ "</figure>"
   | .hole name => "<p class=\"missing\">" ++ esc ("[[" ++ name ++ "]]") ++ "</p>"
 
 instance : ToHtml Block := ⟨blockHtml⟩
@@ -111,13 +121,15 @@ instance : ToHtml API.PageResponse where
     "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">" ++
     let body := String.intercalate "\n" (page.blocks.toList.map toHtml)
     -- Math and diagrams are drawn in the browser, from copies served with the site.
-    let scripts := if (body.splitOn "class=\"math").length > 1 || (body.splitOn "class=\"penrose\"").length > 1 then
+    let scripts := if (body.splitOn "class=\"math").length > 1 || (body.splitOn "class=\"penrose\"").length > 1 ||
+        (body.splitOn "class=\"chart\"").length > 1 then
         let v := "?v=" ++ EditorAssets.version
         s!"<link rel=\"stylesheet\" href=\"/_pudding/katex.min.css{v}\"><script defer src=\"/_pudding/katex.min.js{v}\"></script>" ++
-        s!"<script type=\"module\" src=\"/_pudding/page.js{v}\"></script>" ++
-        "<style>figure.penrose svg{max-width:min(100%,24rem);height:auto}</style>"
+        s!"<script defer src=\"/_pudding/charts.js{v}\"></script><script type=\"module\" src=\"/_pudding/page.js{v}\"></script>" ++
+        ""
       else ""
-    tag "title" (esc page.title) ++ scripts ++ "</head><body id=\"top\">" ++ tag "main" body ++ "</body></html>\n"
+    let style := s!"<link rel=\"stylesheet\" href=\"/_pudding/page.css?v={EditorAssets.version}\">"
+    tag "title" (esc page.title) ++ style ++ scripts ++ "</head><body id=\"top\">" ++ tag "main" body ++ "</body></html>\n"
 
 instance : ToHtml Page where
   toHtml page := toHtml (API.PageResponse.ofPage page)

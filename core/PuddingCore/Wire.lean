@@ -174,6 +174,9 @@ message Sharing {
   string proposer = 3;
   string news = 4;
   repeated string pages = 5;
+  string space = 6;
+  string page = 7;
+  string root = 8;
 }
 
 oneof EventKind {

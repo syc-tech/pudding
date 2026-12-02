@@ -64,7 +64,9 @@ def samples : List (String × String) := [
   ("html", "<div>\nhi\n</div>\n"),
   ("no final newline", "text"),
   ("blank start", "\n\n# A\n\n\n"),
-  ("empty", "")]
+  ("empty", ""),
+  ("dataset", "```dataset name=sales\nmonth,revenue,note\njan,3,\"first, small\"\nfeb,5,\"said \"\"hi\"\"\"\n```\n\n```chart\ntype: line\ndata: sales\nx: month\ny: revenue\ntitle: Revenue\n```\n"),
+  ("dataset spelled", "```dataset name=s\n\"a\",b\n\"1\",2\n```\n\n```chart\ndata: s\nx: a\ny: b\n```\n")]
 
 /-- Text with every character that means something in Markdown. -/
 def awkward : Array String := #[
@@ -128,7 +130,16 @@ def todoThroughFile : IO Unit := do
     s!"todo written through the file:\n{written}"
   check (todo.get written == some view) "and reads back"
 
+def datasets : IO Unit := do
+  let (bs, _) := parse "```dataset name=sales\nmonth,revenue\njan,3\nfeb,5\n```\n\n```chart\ntype: bar\ndata: sales\nx: month\ny: revenue\n```\n"
+  check (bs == #[.dataset "sales" #["month", "revenue"] #[#["jan", "3"], #["feb", "5"]], .chart "bar" "sales" "month" "revenue" ""])
+    s!"datasets and charts: {(Lean.toJson bs).compress}"
+  -- A ragged table is not a dataset, so it stays a code block.
+  let (bs, _) := parse "```dataset name=x\na,b\n1\n```\n"
+  check (match bs with | #[.code _ _] => true | _ => false) "a ragged table stays code"
+
 def main (args : List String) : IO Unit := do
+  datasets
   let mut differ := #[]
   for (name, source) in samples do
     let (_, raws, same) ← report name source (args.contains "-v")

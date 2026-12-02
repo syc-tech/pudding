@@ -6,6 +6,16 @@ for (const span of document.querySelectorAll("span.math")) {
       { displayMode: span.classList.contains("display"), throwOnError: false });
   } catch (_) { /* the source stays */ }
 }
+// Charts are drawn from the datasets on the page.
+for (const figure of document.querySelectorAll("figure.chart")) {
+  const table = document.querySelector(`details.dataset[data-name="${CSS.escape(figure.dataset.dataset)}"] table`);
+  if (!table || !window.PuddingCharts) continue;
+  const columns = [...table.querySelectorAll("thead th")].map(th => th.textContent);
+  const rows = [...table.querySelectorAll("tbody tr")].map(tr => [...tr.children].map(td => td.textContent));
+  const drawn = window.PuddingCharts.draw({ kind: figure.dataset.kind, columns, rows, x: figure.dataset.x,
+    y: figure.dataset.y, title: figure.dataset.title });
+  if (typeof drawn !== "string") figure.prepend(drawn);
+}
 const figures = [...document.querySelectorAll("figure.penrose")].filter(f => f.dataset.domain && f.dataset.style);
 if (figures.length) {
   // The same version as this script's address, so a new site never uses an old copy.

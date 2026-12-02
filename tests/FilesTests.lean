@@ -71,8 +71,8 @@ def leanFiles (root site : System.FilePath) : IO Unit := do
 
 /-- Through the server: register the rule as data, query `Todo`s, write one back, sync to disk. -/
 def serverTranslates (root site : System.FilePath) : IO Unit := do
-  discard <| Pudding.Auth.addUser root "admin" .admin "correct horse battery"
-  let .success _ token ← Pudding.Auth.login root "admin" "correct horse battery" | throw (IO.userError "login")
+  discard <| Pudding.Auth.addUser root "boss" .admin "correct horse battery"
+  let .success _ token ← Pudding.Auth.login root "boss" "correct horse battery" | throw (IO.userError "login")
   let call := fun (fields : List (String × Lean.Json)) => Service.handle root (Lean.Json.mkObj (("token", Lean.toJson token) :: fields))
   IO.FS.writeFile (site / "todo.md") "# Week\n\n* [ ] buy  milk\n* [x] call _Ada_\n\nNotes.\n"
   discard <| Files.sync root site "me"

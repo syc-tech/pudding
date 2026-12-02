@@ -726,6 +726,8 @@ def fenced : Block → Option (String × String)
   | .define (.macros s) => some ("latex-macros", s)
   | .define (.domain s) => some ("penrose-domain", s)
   | .define (.style s) => some ("penrose-style", s)
+  | .dataset name columns rows => some ("dataset name=" ++ name, Data.datasetBody columns rows)
+  | .chart kind dataset x y title => some ("chart", Data.chartBody kind dataset x y title)
   | _ => none
 
 def defaultBullet := "- "
@@ -815,6 +817,9 @@ partial def printBlock (b : Block) (l : Layout) : Option String :=
 
 partial def printFence (b : Block) (l : Layout) : Option String := do
     let (info, body) ← fenced b
+    -- A dataset's or chart's own spelling, if it still reads as this block.
+    let spelled := l.tok 4 ""
+    let body := if !spelled.isEmpty && Data.fenced info spelled == some b then spelled else body
     let d := fenceOf body info
     let o := l.tok 0 d
     let c := l.tok 2 d
@@ -884,9 +889,15 @@ partial def parseBlockAt (lines : Array String) (i : Nat) : Parsed := Id.run do
         | some "latex-macros" => .define (.macros body)
         | some "penrose-domain" => .define (.domain body)
         | some "penrose-style" => .define (.style body)
+        | some "dataset" | some "chart" => (Data.fenced info body).getD (.code info body)
         | _ => .code info body
       let d := fenceOf body info
-      let layout := Layout.mk #[rep c n, gap, lines[e]!] #[d, "", d] #[]
+      -- CSV and chart settings can be spelled several ways; keep the spelling if it is not the default.
+      let spelled := match block with
+        | .dataset .. | .chart .. => if (fenced block).map (·.2) == some body then "" else body
+        | _ => ""
+      let layout := if spelled.isEmpty then Layout.mk #[rep c n, gap, lines[e]!] #[d, "", d] #[]
+        else Layout.node #[rep c n, gap, lines[e]!, "", spelled] #[]
       return checked lines i (e + 1) ⟨block, layout, i, e + 1⟩
   else if let some level := atxLevel line then
     let rest := (line.drop level).toString

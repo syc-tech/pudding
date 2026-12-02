@@ -46,6 +46,10 @@ inductive Block where
   | hole (name : String)
   /-- Markdown that the parser keeps exactly as written, because it does not understand it. -/
   | raw (source : String)
+  /-- A named table of data, written as CSV in a ```` ```dataset name=NAME ```` block. Charts use it by name. -/
+  | dataset (name : String) (columns : Array String) (rows : Array (Array String))
+  /-- A chart of a dataset in the same notebook: `bar`, `line` or `scatter`, from column `x` to column `y`. -/
+  | chart (kind dataset x y title : String)
   deriving Inhabited, BEq, Lean.ToJson, Lean.FromJson, PuddingDB.Encode, PuddingDB.Decode
 
 structure Page where

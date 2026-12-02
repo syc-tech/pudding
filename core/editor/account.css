@@ -53,3 +53,15 @@ button.secondary { font: inherit; color: var(--text); background: var(--tint); b
 .links a:hover { border-color: var(--accent); }
 .links a span { color: var(--muted); font-size: .85rem; display: block; }
 footer { text-align: center; color: var(--muted); font-size: .8rem; padding: 1.5rem; }
+
+h2 { font-size: 1.1rem; margin: 1.75rem 0 .25rem; }
+h3 { font-size: 1rem; margin: 0 0 .5rem; display: flex; gap: .5rem; align-items: baseline; }
+.space { font: 13px ui-monospace, monospace; font-weight: 400; }
+.group { border: 1px solid var(--line); border-radius: 10px; padding: .8rem .9rem; margin: .75rem 0; }
+.people { list-style: none; padding: 0; margin: 0 0 .6rem; display: grid; gap: .3rem; font-size: .93rem; }
+.people li { display: flex; justify-content: space-between; gap: .5rem; align-items: center; }
+.actions { display: flex; gap: .4rem; }
+button.link { font: inherit; font-size: .82rem; background: none; border: 0; color: var(--accent); cursor: pointer; padding: 0; }
+form.inline { display: flex; gap: .5rem; margin: .5rem 0 0; }
+form.inline input { flex: 1; }
+.signout { margin-top: 1.75rem; }

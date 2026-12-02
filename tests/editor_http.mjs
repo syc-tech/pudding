@@ -134,17 +134,20 @@ if (served !== (await import("node:fs")).readFileSync(join(here, "..", "core", "
 const page = await (await fetch(base + "/editor/ideas")).text();
 if (!page.includes('data-notebook="ideas"')) fail("the editor page");
 // Sharing publicly needs everyone who edited: Ada proposes, and nothing is public until Bo agrees.
-const shareAs = (who, action) => fetch(base + "/api/editor/ideas/share", { method: "POST",
-  headers: { ...who.auth, "Content-Type": "application/json" }, body: JSON.stringify({ action }) });
-r = await shareAs(ada, "propose");
+const shareAs = (who, action, details = {}) => fetch(base + "/api/editor/ideas/share", { method: "POST",
+  headers: { ...who.auth, "Content-Type": "application/json" }, body: JSON.stringify({ action, ...details }) });
+r = await shareAs(ada, "propose", { space: "bo", page: "first" });
+if (r.status !== 409) fail("Ada published into Bo's namespace");
+r = await shareAs(ada, "propose", { space: "ada", page: "first" });
 if (r.status !== 204) fail(`propose: ${r.status} ${await r.text()}`);
-if ((await fetch(base + "/ideas/r1.html")).ok) fail("shared before everyone agreed");
+if ((await fetch(base + "/ada/first")).ok) fail("shared before everyone agreed");
 r = await shareAs(later, "approve");
 if (r.status !== 204) fail(`approve: ${r.status} ${await r.text()}`);
 await sleep(200);
 const shared = later.events.filter(e => e.sharing).pop();
-if (!shared || JSON.stringify(shared.sharing.pages) !== '["ideas/r1.html"]') fail(`sharing news: ${JSON.stringify(shared)}`);
-const published = await (await fetch(base + "/ideas/r1.html")).text();
+if (!shared || JSON.stringify(shared.sharing.pages) !== '["ada/first"]') fail(`sharing news: ${JSON.stringify(shared)}`);
+const published = await (await fetch(base + "/ada/first")).text();
+if (!(await (await fetch(base + "/ada")).text()).includes('href="/ada/first"')) fail("the namespace lists its pages");
 if (!published.includes('class="math"') || !published.includes("/_pudding/page.js")) fail("published page");
 // Nothing comes from another site: KaTeX, its fonts and Penrose are served from here.
 for (const html of [page, published]) if (/https?:\/\//.test(html.replace(/<a [^>]*>/g, ""))) fail("a page loads something from another site");

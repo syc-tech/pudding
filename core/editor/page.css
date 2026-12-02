@@ -1,0 +1,28 @@
+:root { --text: #1d1d1f; --muted: #6e6e73; --line: #e3e3e9; --accent: #3a63d8; --bg: #fff; --tint: #f3f5fb; }
+@media (prefers-color-scheme: dark) {
+  :root { --text: #ececf1; --muted: #a0a0aa; --line: #2e2e35; --accent: #8aa8ff; --bg: #141418; --tint: #1f2231; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; color: var(--text); background: var(--bg); font: 18px/1.65 ui-serif, Georgia, "Iowan Old Style", serif; }
+main { max-width: 42rem; margin: 3.5rem auto 5rem; padding: 0 1.25rem; }
+h1, h2, h3, h4 { font-family: system-ui, sans-serif; line-height: 1.25; letter-spacing: -.015em; margin: 2rem 0 .6rem; }
+h1 { font-size: 2.1rem; margin-top: 0; }
+a { color: var(--accent); }
+pre { background: var(--tint); padding: .8rem 1rem; border-radius: 8px; overflow-x: auto; font-size: .85em; }
+code { font-size: .88em; }
+blockquote { margin: 1rem 0; padding-left: 1rem; border-left: 3px solid var(--line); color: var(--muted); }
+table { border-collapse: collapse; font: 15px/1.45 system-ui, sans-serif; }
+td, th { border-bottom: 1px solid var(--line); padding: .3rem .7rem; text-align: left; }
+img, svg { max-width: 100%; height: auto; }
+ul, ol { padding-left: 1.4rem; }
+.math.display { display: block; text-align: center; }
+details.dataset { margin: 1rem 0; border: 1px solid var(--line); border-radius: 8px; }
+details.dataset > summary { cursor: pointer; padding: .45rem .8rem; color: var(--muted); font: 14px system-ui, sans-serif; }
+details.dataset[open] > summary { border-bottom: 1px solid var(--line); }
+details.dataset table { width: 100%; }
+details.dataset th { background: var(--tint); }
+figure { margin: 1.25rem 0; }
+figure.chart svg { width: 100%; max-width: 36rem; }
+figure.penrose svg { max-width: min(100%, 24rem); }
+figcaption { font: 13px system-ui, sans-serif; color: var(--muted); }
+.missing { color: var(--muted); }

@@ -82,10 +82,10 @@ def main : IO Unit := IO.FS.withTempDir fun dir => do
   let fields := "login=newcomer&password=test+fixture+long+password"
   expectRegistration (browserRegistration "Origin: https://example.org\r\n" fields) "403" "origin"
   expectRegistration (browserRegistration "Origin: http://localhost\r\n" fields) "303" "/account?registered=1"
-  discard <| Auth.addUser dir "editor" .editor testPassword
+  discard <| Auth.addUser dir "writer" .editor testPassword
   let staging := dir / ".pudding" / "auth" / "accounts.json.writing"
   IO.FS.writeFile staging "interrupted write"
-  let .success _ _ ← Auth.login dir "editor" testPassword | throw (IO.userError "login after interrupted write")
+  let .success _ _ ← Auth.login dir "writer" testPassword | throw (IO.userError "login after interrupted write")
   check (!(← staging.pathExists)) "stale account staging file"
   let records ← IO.FS.readFile (dir / ".pudding" / "auth" / "accounts.json")
   check (!records.contains testPassword) "plaintext password persisted"
@@ -101,7 +101,7 @@ def main : IO Unit := IO.FS.withTempDir fun dir => do
   let a ← IO.ofExcept (entries[0]!.getObjVal? "argon2idV1")
   let b ← IO.ofExcept (entries[1]!.getObjVal? "argon2idV1")
   check (a != b) "fresh salts for the same password"
-  let browserLogin := "login=editor&password=test+fixture+long+password"
+  let browserLogin := "login=writer&password=test+fixture+long+password"
   let loginHead := "POST /account/login HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n" ++
     s!"Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {browserLogin.utf8ByteSize}\r\n"
   Std.Http.Internal.Test.checkTimed "browser login" 3000
@@ -118,10 +118,10 @@ def main : IO Unit := IO.FS.withTempDir fun dir => do
       s!"Content-Length: {tokenRequest.utf8ByteSize}\r\n\r\n" ++ tokenRequest) handler.onRequest fun bytes => do
       let raw := String.fromUTF8! bytes
       check (raw.startsWith "HTTP/1.1 200" && raw.contains "access_token" && !raw.contains "argon2idV1") "API access token"
-  let .denied ← Auth.login dir "editor" "wrong" | throw (IO.userError "accepted invalid password")
+  let .denied ← Auth.login dir "writer" "wrong" | throw (IO.userError "accepted invalid password")
   let .success _ viewerToken ← Auth.login dir "viewer" testPassword | throw (IO.userError "viewer login failed")
   submit ("Authorization: Bearer " ++ viewerToken ++ "\r\n") "403"
-  let .success _ token ← Auth.login dir "editor" testPassword | throw (IO.userError "editor login failed")
+  let .success _ token ← Auth.login dir "writer" testPassword | throw (IO.userError "editor login failed")
   let .forbidden ← Auth.administer dir token .list | throw (IO.userError "editor accessed administration")
   discard <| Auth.addUser dir "owner" .admin testPassword
   let .success _ admin ← Auth.login dir "owner" testPassword | throw (IO.userError "admin sign-in failed")
@@ -144,13 +144,13 @@ def main : IO Unit := IO.FS.withTempDir fun dir => do
   let some principal ← Auth.authenticate dir token | throw (IO.userError "valid JWT rejected")
   Auth.logout dir principal
   submit ("Authorization: Bearer " ++ token ++ "\r\n") "401"
-  let .success _ old ← Auth.login dir "editor" testPassword | throw (IO.userError "second login failed")
-  Auth.changeUser dir "editor" (.enabled false)
+  let .success _ old ← Auth.login dir "writer" testPassword | throw (IO.userError "second login failed")
+  Auth.changeUser dir "writer" (.enabled false)
   submit ("Authorization: Bearer " ++ old ++ "\r\n") "401"
-  let .denied ← Auth.login dir "editor" testPassword | throw (IO.userError "disabled account signed in")
-  Auth.changeUser dir "editor" (.enabled true)
-  Auth.changeUser dir "editor" (.password "a different test password")
-  let .denied ← Auth.login dir "editor" testPassword | throw (IO.userError "old password accepted")
+  let .denied ← Auth.login dir "writer" testPassword | throw (IO.userError "disabled account signed in")
+  Auth.changeUser dir "writer" (.enabled true)
+  Auth.changeUser dir "writer" (.password "a different test password")
+  let .denied ← Auth.login dir "writer" testPassword | throw (IO.userError "old password accepted")
   let persisted := (← Pudding.checkout dir).stored
   let edited ← IO.ofExcept (first.query Lean.Json.null persisted)
   check ((← IO.ofExcept (edited.getObjValAs? String "currentTitle")) == "New Arrival") "HTTP action persisted"

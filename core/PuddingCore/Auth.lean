@@ -35,8 +35,16 @@ private structure Session where
   expires : Int
   deriving ToJson, FromJson
 
+/-- A group of users with its own namespace for published pages. Owners manage the members. -/
+structure Group where
+  name : String
+  owners : Array String
+  members : Array String
+  deriving ToJson, FromJson, Inhabited
+
 private structure State where
   accounts : Array Account := #[]
+  groups : Array Group := #[]
   sessions : Array Session := #[]
   failures : Array Int := #[]
   registrations : Array Int := #[]
@@ -52,6 +60,8 @@ private def load (root : System.FilePath) : IO State := do
   let .ok (.obj fields) := Lean.Json.parse text | throw (IO.userError "Invalid host account store")
   -- Account files written before self-registration have no enrollment window.
   let fields := if fields.contains "registrations" then fields else fields.insert "registrations" (.arr #[])
+  -- Account files written before groups have none.
+  let fields := if fields.contains "groups" then fields else fields.insert "groups" (.arr #[])
   let .ok state := fromJson? (Lean.Json.obj fields) | throw (IO.userError "Invalid host account store")
   return state
 
@@ -105,12 +115,21 @@ def RegistrationError.message : RegistrationError → String
   | .duplicate => "That login is unavailable."
   | .throttled => "Too many registrations. Try again in a minute."
 
+/-- Names that are paths of the site itself, so no user, group or global page may take them. -/
+def reservedNames : List String :=
+  ["account", "accounts", "api", "editor", "_pudding", "static", "assets", "admin", "groups", "group", "users",
+   "user", "login", "logout", "register", "settings", "notes", "index", "dist", "help", "about-pudding"]
+
+def validName (name : String) : Bool :=
+  !name.isEmpty && name.length ≤ 64 && name.toList.all (fun c => ('a' ≤ c && c ≤ 'z') || c.isDigit || c == '-' || c == '_') &&
+    !reservedNames.contains name
+
 private def validateNew (s : State) (name password : String) : Except RegistrationError String := do
   let login := name.toLower
-  unless !login.isEmpty && login.length ≤ 64 && login.toList.all
-      (fun c => ('a' ≤ c && c ≤ 'z') || c.isDigit || c == '-' || c == '_') do throw .invalidLogin
+  unless validName login do throw .invalidLogin
   unless validPassword password do throw .invalidPassword
-  if s.accounts.any (·.user.login == login) then throw .duplicate
+  -- Users and groups share one set of names, which are their namespaces.
+  if s.accounts.any (·.user.login == login) || s.groups.any (·.name == login) then throw .duplicate
   return login
 
 private def createAccount (root : System.FilePath) (s : State) (login : String) (role : Role)
@@ -229,6 +248,63 @@ def logout (root : System.FilePath) (p : Principal) : IO Unit := withSiteWriter 
   save root { s with sessions := s.sessions.filter (·.id != p.session) }
 
 def Principal.canEdit (p : Principal) := p.user.role != .reader
+
+/-! ### Groups and namespaces -/
+
+def groups (root : System.FilePath) : IO (Array Group) := return (← load root).groups
+
+def loginOf (root : System.FilePath) (id : String) : IO String := do
+  return (((← load root).accounts.find? (·.user.id == id)).map (·.user.login)).getD "?"
+
+/-- Create a group owned by its creator. -/
+def createGroup (root : System.FilePath) (p : Principal) (name : String) : IO (Except String Group) :=
+  withSiteWriter root do
+    let s ← load root
+    let name := name.toLower
+    unless validName name do return .error "Use a name with 1–64 lowercase letters, digits, hyphens or underscores."
+    if s.accounts.any (·.user.login == name) || s.groups.any (·.name == name) then return .error "That name is taken."
+    let g : Group := ⟨name, #[p.user.id], #[p.user.id]⟩
+    save root { s with groups := s.groups.push g }
+    return .ok g
+
+inductive GroupChange where
+  | add (login : String) | remove (login : String) | owner (login : String)
+
+/-- Change a group's members. Only its owners, or an administrator, may. -/
+def changeGroup (root : System.FilePath) (p : Principal) (name : String) (change : GroupChange) : IO (Except String Group) :=
+  withSiteWriter root do
+    let s ← load root
+    let some i := s.groups.findIdx? (·.name == name) | return .error "There is no such group."
+    let g := s.groups[i]!
+    unless g.owners.contains p.user.id || p.user.role == .admin do return .error "Only the group's owners can change it."
+    let find := fun (login : String) => (s.accounts.find? (·.user.login == login.toLower)).map (·.user.id)
+    let g ← match change with
+      | .add login =>
+        let some id := find login | return .error s!"There is no user {login}."
+        pure (if g.members.contains id then g else { g with members := g.members.push id })
+      | .remove login =>
+        let some id := find login | return .error s!"There is no user {login}."
+        if g.owners == #[id] then return .error "A group needs an owner. Make someone else an owner first."
+        pure { g with members := g.members.filter (· != id), owners := g.owners.filter (· != id) }
+      | .owner login =>
+        let some id := find login | return .error s!"There is no user {login}."
+        unless g.members.contains id do return .error s!"{login} is not a member."
+        pure (if g.owners.contains id then g else { g with owners := g.owners.push id })
+    save root { s with groups := s.groups.set! i g }
+    return .ok g
+
+/-- The namespaces a user may publish into: their own, their groups', and the global one for administrators,
+which is the empty name. -/
+def namespaces (root : System.FilePath) (user : User) : IO (Array String) := do
+  let s ← load root
+  let mine := #[user.login] ++ (s.groups.filter (·.members.contains user.id)).map (·.name)
+  return if user.role == .admin then mine.push "" else mine
+
+def canPublish (root : System.FilePath) (userId space : String) : IO Bool := do
+  let s ← load root
+  let some a := s.accounts.find? (·.user.id == userId) | return false
+  unless a.user.enabled do return false
+  return (← namespaces root a.user).contains space
 
 /-- Exchange a valid token for a new one that lasts another ten minutes. The old one stops working, so a
 client that keeps refreshing stays signed in without its password. -/

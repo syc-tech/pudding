@@ -61,9 +61,20 @@ def handler (root : System.FilePath) (load : IO API.SiteResponse) (extra : Endpo
       if parts == #["api", "site"] then
         return ← Response.ok.json (Lean.toJson (← load)).compress
       let route := String.intercalate "/" parts.toList
-      if route.endsWith ".html" then
-        if let some page := (← load).pages.find? (·.route == route) then
-          return ← Response.ok.html (toHtml page)
+      -- `/space/page` is the page `space/page.html`.
+      let route := if route.endsWith ".html" then route else route ++ ".html"
+      let pages := (← load).pages
+      if let some page := pages.find? (·.route == route) then
+        return ← Response.ok.html (toHtml page)
+      -- `/space` lists the pages published under it.
+      if let #[space] := parts then
+        let under := pages.filter (·.route.startsWith (space ++ "/"))
+        if !under.isEmpty then
+          let esc := fun (t : String) => ((t.replace "&" "&amp;").replace "<" "&lt;").replace "\"" "&quot;"
+          let items := String.join (under.toList.map fun p =>
+            s!"<li><a href=\"/{esc ((p.route.dropEnd 5).toString)}\">{esc p.title}</a></li>")
+          return ← Response.ok.html (s!"<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{esc space}</title>" ++
+            s!"<main style=\"max-width:40rem;margin:3rem auto;padding:0 1rem;font:17px/1.6 system-ui,sans-serif\"><h1>/{esc space}</h1><ul>{items}</ul></main></html>")
       let some file ← asset root parts | return ← Response.notFound.text "Not found"
       let builder := Response.ok.header! "Content-Type" (mime file)
       let input ← IO.FS.Handle.mk file .read

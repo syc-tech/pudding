@@ -33,7 +33,7 @@ def publish (root : System.FilePath) (response : API.SiteResponse) : IO Nat := d
     let assets := generated / "_pudding"
     IO.FS.createDirAll (assets / "fonts")
     for (name, body) in EditorAssets.files do
-      if ["katex.min.js", "katex.min.css", "page.js", "penrose.js"].contains name then
+      if ["katex.min.js", "katex.min.css", "page.js", "page.css", "penrose.js", "charts.js"].contains name then
         IO.FS.writeFile (assets / name) body
     for (name, body) in EditorAssets.fonts do IO.FS.writeBinFile (assets / "fonts" / name) (Base64.decode body)
     if ← output.pathExists then IO.FS.rename output previous

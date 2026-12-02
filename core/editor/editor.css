@@ -90,6 +90,19 @@ code { font-size: .88em; }
 .diagram svg { max-width: min(100%, 24rem); height: auto; }
 .menu { display: flex; flex-wrap: wrap; gap: .3rem; margin-top: .4rem; font: 13px system-ui, sans-serif; }
 .menu button { background: var(--tint); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: .2rem .55rem; cursor: pointer; }
+details.dataset { margin: .3rem 0; border: 1px solid var(--line); border-radius: 8px; font: 14px/1.45 system-ui, sans-serif; }
+details.dataset > summary { cursor: pointer; padding: .4rem .7rem; color: var(--muted); }
+details.dataset > summary strong { color: var(--text); }
+details.dataset[open] > summary { border-bottom: 1px solid var(--line); }
+details.dataset .scroll { overflow: auto; max-height: 20rem; }
+details.dataset table { width: 100%; }
+details.dataset th { position: sticky; top: 0; background: var(--tint); text-align: left; }
+details.dataset td, details.dataset th { border: 0; border-bottom: 1px solid var(--line); padding: .25rem .7rem; }
+figure.chart { margin: .5rem 0; color: var(--text); }
+figure.chart svg { width: 100%; height: auto; max-width: 36rem; }
+figure.chart figcaption { font: 13px system-ui, sans-serif; color: var(--muted); }
+.chart-problem { font: 13px system-ui, sans-serif; color: var(--bad); }
+.crumb-label .katex { font-size: 1em; }
 table { border-collapse: collapse; } td, th { border: 1px solid var(--line); padding: .2rem .5rem; }
 blockquote { margin: .3rem 0; padding-left: .9rem; border-left: 3px solid var(--line); color: var(--muted); }
 
@@ -102,6 +115,15 @@ blockquote { margin: .3rem 0; padding-left: .9rem; border-left: 3px solid var(--
 #proposal button { font-size: 13.5px; border: 1px solid var(--line); border-radius: 7px; padding: .3rem .8rem; cursor: pointer;
   background: var(--bg); color: var(--text); }
 #proposal button.primary { color: var(--accent-text); background: var(--accent); border-color: var(--accent); }
+.share-form { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; width: 100%; }
+.share-form strong { flex-basis: 100%; }
+.share-form .fields { display: flex; gap: .4rem; flex: 1; min-width: 16rem; }
+.share-form select, .share-form input:not([type]) { font: 14px system-ui, sans-serif; color: var(--text); background: var(--bg);
+  border: 1px solid var(--line); border-radius: 7px; padding: .3rem .5rem; }
+.share-form input:not([type]) { flex: 1; }
+.share-form .check { flex-basis: 100%; color: var(--muted); }
+.share-form .who { flex-basis: 100%; color: var(--muted); }
+.address { font: 13px ui-monospace, monospace; color: var(--text); }
 @media (max-width: 640px) {
   .bar { flex-wrap: wrap; } #crumbs { order: 10; flex-basis: 100%; }
   main { margin-top: 1.25rem; padding: 0 .9rem; } .row .children { margin-left: 1rem; }
