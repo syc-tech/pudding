@@ -1,0 +1,135 @@
+// The editor end to end: a real server, two signed-in browsers editing one notebook at once, saving,
+// and the notebook surviving a restart. Usage: node tests/editor_http.mjs PATH/TO/pudding
+import { spawn, spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const require = createRequire(join(here, "wire", "package.json"));
+const protobuf = require("protobufjs");
+const { Text, between } = createRequire(import.meta.url)("../core/editor/text.js");
+const root = protobuf.loadSync(join(here, "..", "core", "protocol", "editor.proto"));
+const Event = root.lookupType("pudding.editor.Event");
+const Submit = root.lookupType("pudding.editor.Submit");
+
+const exe = (await import("node:path")).resolve(process.argv[2]);
+const site = mkdtempSync(join(tmpdir(), "pudding-editor-"));
+const port = 18000 + Math.floor(Math.random() * 1000);
+const base = `http://localhost:${port}`;
+const fail = message => { console.error(message); cleanup(); process.exit(1); };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+let server = null;
+function cleanup() { if (server) server.kill(); rmSync(site, { recursive: true, force: true }); }
+
+for (const [login, role] of [["ada", "editor"], ["bo", "editor"], ["cy", "reader"]]) {
+  const r = spawnSync(exe, ["user", "add", login, role], { cwd: site, input: "a long enough password\n" });
+  if (r.status !== 0) fail(`user add: ${r.stderr}`);
+}
+
+async function start() {
+  server = spawn(exe, [], { cwd: site, env: { ...process.env, PUDDING_PORT: String(port) }, stdio: "ignore" });
+  for (let i = 0; i < 100; i++) {
+    try { await fetch(base + "/_pudding/editor.css"); return; } catch { await sleep(100); }
+  }
+  fail("the server did not start");
+}
+
+async function token(login) {
+  const r = await fetch(base + "/api/auth/token", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ login, password: "a long enough password" }) });
+  if (!r.ok) fail(`sign in: ${r.status}`);
+  return (await r.json()).access_token;
+}
+
+// A browser: reads the event stream and keeps each row's text.
+async function browser(login) {
+  const auth = { Authorization: "Bearer " + await token(login) };
+  const b = { auth, site: 0, seq: 0, rows: new Map(), events: [] };
+  const response = await fetch(base + "/api/editor/ideas/events", { headers: auth });
+  if (!response.ok) fail(`events: ${response.status}`);
+  const reader = response.body.getReader();
+  (async () => {
+    let buffer = new Uint8Array(0);
+    for (;;) {
+      const { value, done } = await reader.read().catch(() => ({ done: true }));
+      if (done) return;
+      const joined = new Uint8Array(buffer.length + value.length);
+      joined.set(buffer); joined.set(value, buffer.length); buffer = joined;
+      for (;;) {
+        const r = protobuf.Reader.create(buffer);
+        let bytes;
+        try { bytes = r.bytes(); } catch { break; }
+        buffer = buffer.slice(r.pos);
+        if (!bytes.length) continue;
+        const e = Event.toObject(Event.decode(bytes), { longs: Number, arrays: true });
+        b.events.push(e);
+        if (e.welcome) {
+          b.site = e.welcome.site;
+          for (const s of e.welcome.rows) { const t = new Text(); t.apply(s.text); b.rows.set(s.place.id, t); }
+        }
+        if (e.applied && e.applied.site !== b.site) for (const c of e.applied.changes) {
+          if (c.add) b.rows.set(c.add.id, new Text());
+          if (c.text) b.rows.get(c.text.row).apply(c.text.edits);
+        }
+      }
+    }
+  })();
+  b.cancel = () => reader.cancel();
+  for (let i = 0; i < 50 && !b.site; i++) await sleep(50);
+  if (!b.site) fail("no welcome");
+  return b;
+}
+
+async function submit(b, changes) {
+  b.seq += 1;
+  const body = Submit.encode(Submit.create({ site: b.site, seq: b.seq, changes })).finish();
+  return fetch(base + "/api/editor/ideas/submit", { method: "POST",
+    headers: { ...b.auth, "Content-Type": "application/x-protobuf" }, body });
+}
+
+await start();
+const ada = await browser("ada");
+const bo = await browser("bo");
+// Ada adds a row and types; Bo sees it.
+ada.rows.set("r1", new Text());
+const typed = ada.rows.get("r1").typeAt(ada.site, 0, "Claim: $x^2 \\ge 0$");
+let r = await submit(ada, [{ add: { id: "r1", parent: "", rank: between([], null) } }, { text: { row: "r1", edits: typed } }]);
+if (r.status !== 204) fail(`submit: ${r.status} ${await r.text()}`);
+await sleep(300);
+if (bo.rows.get("r1")?.toString() !== "Claim: $x^2 \\ge 0$") fail("Bo does not see Ada's row");
+// Both type in the same row at once.
+const a1 = ada.rows.get("r1").typeAt(ada.site, 0, "First ");
+const b1 = bo.rows.get("r1").typeAt(bo.site, bo.rows.get("r1").toString().length, " for real x");
+await Promise.all([submit(ada, [{ text: { row: "r1", edits: a1 } }]), submit(bo, [{ text: { row: "r1", edits: b1 } }])]);
+await sleep(400);
+const expected = "First Claim: $x^2 \\ge 0$ for real x";
+if (ada.rows.get("r1").toString() !== expected || bo.rows.get("r1").toString() !== expected)
+  fail(`they differ: ${ada.rows.get("r1")} / ${bo.rows.get("r1")}`);
+// The server sends the row's blocks, with the math parsed.
+const rendered = bo.events.filter(e => e.rendered && e.rendered.row === "r1").pop();
+if (!JSON.stringify(rendered).includes("Pudding.Inline.math")) fail("no math in the rendered row");
+// A reader cannot edit, and nobody can use another browser's site.
+const cy = await browser("cy");
+r = await submit(cy, [{ text: { row: "r1", edits: cy.rows.get("r1").typeAt(cy.site, 0, "x") } }]);
+if (r.status !== 403) fail(`a reader edited: ${r.status}`);
+r = await submit({ ...bo, site: ada.site }, [{ text: { row: "r1", edits: [] } }]);
+if (r.status !== 403) fail(`a browser used another's site: ${r.status}`);
+// Saved after a pause.
+await sleep(1800);
+if (!ada.events.some(e => e.saved)) fail("not saved");
+ada.cancel(); bo.cancel(); cy.cancel();
+// After a restart, the notebook is the same.
+server.kill();
+await sleep(500);
+await start();
+const later = await browser("bo");
+if (later.rows.get("r1")?.toString() !== expected) fail(`after a restart: ${later.rows.get("r1")}`);
+const page = await (await fetch(base + "/editor/ideas")).text();
+if (!page.includes('data-notebook="ideas"')) fail("the editor page");
+later.cancel();
+cleanup();
+console.log("editor over HTTP: two browsers converged, edits saved, a restart kept them, access was checked");
+process.exit(0);

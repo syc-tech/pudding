@@ -2,6 +2,7 @@ import PuddingCore
 import PuddingCore.PluginHTTP
 import PuddingCore.AuthCLI
 import PuddingCore.Files
+import PuddingCore.EditorHTTP
 
 private def renderResponse (root : System.FilePath) (json : String) : IO Unit := do
   let response ← IO.ofExcept (Lean.Json.parse json >>= Lean.fromJson?)
@@ -15,7 +16,12 @@ def Pudding.runCLI (args : List String) (registry : Plugins.Registry names) : IO
     let rawPort := (← IO.getEnv "PUDDING_PORT").getD "8080"
     let some port := rawPort.toNat? | throw (IO.userError "invalid PUDDING_PORT")
     unless port ≤ 65535 do throw (IO.userError "invalid PUDDING_PORT")
-    Pudding.Web.serve root (Pudding.readResponse root) port.toUInt16 (Web.pluginEndpoints root registry)
+    -- Changed rows of open notebooks are saved in the background.
+    discard <| IO.asTask (Pudding.Editor.saver root) .dedicated
+    let endpoints : Web.Endpoint := fun parts req => do
+      if let some reply ← Pudding.Editor.endpoint root parts req then return some reply
+      Web.pluginEndpoints root registry parts req
+    Pudding.Web.serve root (Pudding.readResponse root) port.toUInt16 endpoints
   | "user" :: cmd => Pudding.Auth.manage root cmd
   | ["render"] =>
     let count ← Pudding.buildSite root

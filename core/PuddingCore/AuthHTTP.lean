@@ -14,10 +14,20 @@ def localHost (req : Request Body.Stream) : Bool :=
   | [h, port] => (h == "localhost" || h == "127.0.0.1") && !port.isEmpty && port.toList.all Char.isDigit
   | _ => false
 
-private def sameOrigin (req : Request Body.Stream) :=
+/-- The public address, such as `https://notes.example.com`, when the site is served to other machines
+through an HTTPS proxy. Requests from it are trusted like requests from this machine. -/
+def publicOrigin : IO (Option String) := IO.getEnv "PUDDING_ORIGIN"
+
+def trustedHost (req : Request Body.Stream) : IO Bool := do
+  if localHost req then return true
+  let some origin ← publicOrigin | return false
+  let host := (header? req (.ofString! "Host")).getD ""
+  return !host.isEmpty && (origin == "https://" ++ host || origin == "http://" ++ host)
+
+private def sameOrigin (req : Request Body.Stream) : IO Bool := do
   let host := (header? req (.ofString! "host")).getD ""
   let origin := (header? req (.ofString! "origin")).getD ""
-  localHost req && (origin == "http://" ++ host || origin == "https://" ++ host)
+  return (← trustedHost req) && (origin == "http://" ++ host || origin == "https://" ++ host)
 
 private def requestToken (req : Request Body.Stream) : Option String := do
   if let some auth := header? req (.ofString! "authorization") then
@@ -74,7 +84,7 @@ private def adminCommand (j : Lean.Json) : Except String Auth.Administration := 
 def accountEndpoint (root : System.FilePath) : Endpoint := fun parts req => do
   let path := String.intercalate "/" parts.toList
   unless ["account", "account/register", "api/auth/register", "account/login", "account/logout", "api/auth/token", "api/auth/users", "api/auth/me", "api/auth/logout"].contains path do return none
-  unless localHost req do return some (← Response.forbidden.text "Invalid host")
+  unless ← trustedHost req do return some (← Response.forbidden.text "Invalid host")
   if path == "account/register" && req.line.method == .get then
     return some (← (noCache Response.ok).html (registerPage none))
   if path == "api/auth/users" then
@@ -101,7 +111,7 @@ def accountEndpoint (root : System.FilePath) : Endpoint := fun parts req => do
     return some (← (noCache Response.ok).json (toJson actor.user).compress)
   unless req.line.method == .post do return some (← (Response.withStatus .methodNotAllowed).text "Use POST")
   let browser := path.startsWith "account/"
-  if browser && !sameOrigin req then return some (← Response.forbidden.text "Invalid request origin")
+  if browser && !(← sameOrigin req) then return some (← Response.forbidden.text "Invalid request origin")
   if path.endsWith "/logout" then
     unless browser || (header? req (.ofString! "authorization")).isSome do
       return some (← Response.forbidden.text "Bearer token required")

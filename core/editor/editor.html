@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{notebook}} · Pudding</title>
+<link rel="stylesheet" href="/_pudding/editor.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script src="/_pudding/protobuf.min.js"></script>
+<script src="/_pudding/text.js"></script>
+<script defer src="/_pudding/editor.js"></script>
+</head>
+<body data-notebook="{{notebook}}">
+<header>
+  <h1>{{notebook}}</h1>
+  <span id="status" role="status"></span>
+  <button id="compose" type="button" title="Show the first row with its named rows put in place">Compose</button>
+</header>
+<main id="outline"></main>
+<section id="preview" hidden></section>
+<footer>Enter: new row · Tab / Shift+Tab: indent / outdent · <code>[[name]]</code>: a named child row · <code>$x$</code>: math · <code>/</code>: kinds of block</footer>
+</body>
+</html>

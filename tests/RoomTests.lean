@@ -47,7 +47,48 @@ def Client.receive (c : Client) (events : Array Wire.Event) : IO Client := do
         | _ => pure ()
   return c
 
+/-- Random edit histories, with the text Lean computes, for `tests/text_check.mjs` to replay in the
+browser's version. Also positions among siblings. -/
+def textCases (path : System.FilePath) : IO Unit := do
+  let mut cases := #[]
+  let mut seed := 5
+  let next := fun (s : Nat) => (s * 1103515245 + 12345) % 2147483648
+  for _ in [0:40] do
+    let mut edits : List Text.Edit := []
+    let mut sent : Array Lean.Json := #[]
+    for step in [0:60] do
+      seed := next seed
+      let site := 1 + seed % 3
+      seed := next seed
+      let size := (Text.text edits).length
+      let new := if seed % 3 == 0 && size > 0 then Text.deleteAt edits (seed % size) (1 + seed % 2)
+        else Text.typeAt edits site (seed % (size + 1)) (if step % 7 == 0 then "αβ" else toString (step % 10))
+      edits := edits ++ new
+      for e in Wire.ofEdits new do
+        sent := sent.push (match e.kind with
+          | some (.insert i) => Lean.Json.mkObj [("insert", Lean.Json.mkObj ([
+              ("id", Lean.Json.mkObj [("clock", i.id.get!.clock.toNat), ("site", i.id.get!.site.toNat)]),
+              ("text", i.text)] ++ (i.after.map fun a => [("after", Lean.Json.mkObj [("clock", a.clock.toNat), ("site", a.site.toNat)])]).getD []))]
+          | some (.delete d) => Lean.Json.mkObj [("delete", Lean.Json.mkObj [("clock", d.clock.toNat), ("site", d.site.toNat)])]
+          | none => .null)
+    cases := cases.push (Lean.Json.mkObj [("edits", Lean.Json.arr sent), ("text", Text.text edits)])
+  let mut ranks := #[]
+  let mut order : Array (List Nat) := #[]
+  for _ in [0:300] do
+    seed := next seed
+    let i := seed % (order.size + 1)
+    let lo := if i == 0 then [] else order[i - 1]!
+    let hi := order[i]?
+    let r := Rank.between lo hi
+    ranks := ranks.push (Lean.Json.mkObj [("lo", Lean.toJson lo), ("hi", Lean.toJson hi), ("rank", Lean.toJson r)])
+    order := order.insertIdx! i r
+  IO.FS.writeFile path (Lean.Json.mkObj [("texts", Lean.Json.arr cases), ("ranks", Lean.Json.arr ranks)]).compress
+
 def main : IO Unit := IO.FS.withTempDir fun root => do
+  textCases (root / "text-cases.json")
+  let node ← IO.Process.output { cmd := "node", args := #["tests/text_check.mjs", (root / "text-cases.json").toString] }
+  check (node.exitCode == 0) s!"the browser's text code disagrees with Lean: {node.stderr}{node.stdout}"
+  IO.print node.stdout
   let mut room ← Room.load root "ideas"
   check room.rows.isEmpty "a new notebook is empty"
   let mut a : Client := { site := 1 }

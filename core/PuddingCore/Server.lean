@@ -77,7 +77,13 @@ def handler (root : System.FilePath) (load : IO API.SiteResponse) (extra : Endpo
       return ← Response.internalServerError.text "Internal server error"
 
 def serve (root : System.FilePath) (load : IO API.SiteResponse) (port : UInt16) (extra : Endpoint := fun _ _ => pure none) : IO Unit := do
-  let addr : Net.SocketAddress := .v4 ⟨.ofParts 127 0 0 1, port⟩
+  -- `PUDDING_HOST=0.0.0.0` serves other machines; put an HTTPS proxy in front and set `PUDDING_ORIGIN`.
+  let host := match (← IO.getEnv "PUDDING_HOST").map (·.splitOn ".") with
+    | some [a, b, c, d] => match a.toNat?, b.toNat?, c.toNat?, d.toNat? with
+      | some a, some b, some c, some d => Net.IPv4Addr.ofParts a.toUInt8 b.toUInt8 c.toUInt8 d.toUInt8
+      | _, _, _, _ => .ofParts 127 0 0 1
+    | _ => .ofParts 127 0 0 1
+  let addr : Net.SocketAddress := .v4 ⟨host, port⟩
   let server ← (Server.serve addr (handler root load extra)).block
   IO.println s!"Serving Pudding at http://{server.localAddr.getD addr}"
   (← IO.getStdout).flush
