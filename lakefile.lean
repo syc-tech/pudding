@@ -136,6 +136,8 @@ lean_exe roomTests where
 lean_exe pudding where
   root := `PuddingMain
   srcDir := "core"
+  -- Building only the program must still write the editor's current files into it.
+  extraDepTargets := #[`editorAssets]
 
 lean_exe «pudding-db» where
   root := `DatabaseMain

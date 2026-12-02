@@ -183,6 +183,31 @@ function childrenOf(parent) {
     .sort(([a, x], [b, y]) => compareRanks(x.place.rank, y.place.rank) || (a < b ? -1 : 1));
 }
 
+// The row the outline is zoomed into, from the address, so Back and Forward work. "" is the whole notebook.
+let zoom = "";
+function zoomFromAddress() {
+  const id = decodeURIComponent(location.hash.replace(/^#\/?/, ""));
+  zoom = rows.has(id) ? id : "";
+}
+window.addEventListener("hashchange", () => { zoomFromAddress(); focused = null; editingArea = null; render(); });
+
+function zoomTo(id) {
+  location.hash = id ? "#/" + encodeURIComponent(id) : "";
+}
+
+function ancestors(id) {
+  const chain = [];
+  for (let r = rows.get(id); r; r = rows.get(r.place.parent)) chain.unshift(r.place.id);
+  return chain;
+}
+
+// A short plain-text label for a row, for breadcrumbs.
+function label(id) {
+  const text = rows.get(id).text.toString().split("\n").find(l => l.trim()) || "Untitled";
+  const plain = text.replace(/^#+\s*/, "").replace(/[*_`$\[\]]/g, "").trim();
+  return plain.length > 40 ? plain.slice(0, 39) + "…" : plain || "Untitled";
+}
+
 /** Draw the outline again, and keep editing the same row with the cursor where it was. */
 function redraw() {
   const keep = focused;
@@ -194,18 +219,48 @@ function redraw() {
 }
 
 function render() {
-  outline.replaceChildren(...childrenOf("").map(([id]) => rowElement(id)));
-  if (rows.size === 0) outline.append(el("button", { onclick: () => addRow("", null) }, "Start writing"));
+  if (zoom && !rows.has(zoom)) zoom = "";
+  // Breadcrumbs: the notebook, then each row above the one zoomed into.
+  const crumbs = document.getElementById("crumbs");
+  const trail = zoom ? ancestors(zoom) : [];
+  crumbs.replaceChildren(
+    el("a", { href: "#", onclick: e => { e.preventDefault(); zoomTo(""); } }, notebook),
+    ...trail.flatMap((id, i) => [el("span", { class: "sep", "aria-hidden": "true" }, "›"),
+      i === trail.length - 1 ? el("span", { "aria-current": "page" }, label(id))
+        : el("a", { href: "#/" + encodeURIComponent(id), onclick: e => { e.preventDefault(); zoomTo(id); } }, label(id))]));
+  const parts = [];
+  if (zoom) {
+    // The row zoomed into is the page's title, and its children are the outline.
+    const title = rowElement(zoom, false);
+    title.classList.add("title");
+    parts.push(title);
+  }
+  parts.push(...childrenOf(zoom).map(([id]) => rowElement(id)));
+  if (!childrenOf(zoom).length) parts.push(el("button", { class: "start", onclick: () => addRow(zoom, null) },
+    zoom ? "Add a row" : "Start writing"));
+  outline.replaceChildren(...parts);
 }
 
-function rowElement(id) {
+function rowElement(id, withChildren = true) {
   const r = rows.get(id);
-  const kids = el("div", { class: "children" }, childrenOf(id).map(([k]) => rowElement(k)));
-  const name = r.place.name ? el("span", { class: "name", title: "This row's name, for [[" + r.place.name + "]]" }, r.place.name) : null;
-  const body = el("div", { class: "body", tabindex: "0", onclick: () => edit(id), onfocus: () => edit(id) });
-  const bullet = el("button", { class: "bullet", type: "button", title: "Name this row, so [[name]] can use it",
-    onclick: () => nameRow(id) }, "•");
-  const row = el("div", { class: "row", "data-id": id }, el("div", { class: "line" }, bullet, name, body), kids);
+  const kids = withChildren ? el("div", { class: "children" }, childrenOf(id).map(([k]) => rowElement(k))) : null;
+  const name = r.place.name
+    ? el("button", { class: "name", type: "button", title: "Its name, for [[" + r.place.name + "]]. Click to change it.",
+        onclick: () => nameRow(id) }, r.place.name)
+    : el("button", { class: "name unnamed", type: "button", title: "Name this row, so [[name]] can put it in its parent",
+        onclick: () => nameRow(id) }, "name");
+  const body = el("div", { class: "body", tabindex: "0", onclick: e => { if (!e.target.closest("a")) edit(id); }, onfocus: () => edit(id) });
+  const collapsedCount = withChildren ? 0 : childrenOf(id).length;
+  const bullet = el("button", { class: "bullet" + (childrenOf(id).length ? " parent" : ""), type: "button", draggable: "true",
+    title: "Zoom in (⌥→). Drag to move.", "aria-label": "Zoom into this row", onclick: () => zoomTo(id) }, "•");
+  bullet.addEventListener("dragstart", e => dragStart(e, id));
+  bullet.addEventListener("dragend", dragEnd);
+  const line = el("div", { class: "line" }, bullet, body, name);
+  line.addEventListener("dragover", e => dragOver(e, id, line));
+  line.addEventListener("dragleave", () => line.classList.remove("drop-before", "drop-after", "drop-inside"));
+  line.addEventListener("drop", e => drop(e, id, line));
+  const row = el("div", { class: "row", "data-id": id }, line, kids);
+  if (collapsedCount) row.dataset.children = collapsedCount;
   r.element = row;
   showRow(id);
   return row;
@@ -216,15 +271,19 @@ function showRow(id) {
   if (!r || !r.element || focused === id) return;
   const body = r.element.querySelector(":scope > .line > .body");
   const content = r.text.toString();
-  body.replaceChildren(...(content.trim() ? blocks(r.blocks || [], definitions(id)) : [el("span", { class: "empty" }, "Empty")]));
+  body.replaceChildren(...(content.trim() ? blocks(r.blocks || [], definitions(id))
+    : [el("span", { class: "empty" }, id === zoom ? "Untitled" : "")]));
 }
 
 function edit(id, caret = null) {
   if (focused === id) return;
   if (focused) stopEditing();
   const r = rows.get(id);
+  // A row that is not on screen, for example outside the zoomed row, cannot be edited.
+  if (!r || !r.element || !r.element.isConnected) return;
   focused = id;
-  const area = el("textarea", { class: "editing", rows: "1", spellcheck: "true" });
+  r.element.querySelector(":scope > .line").classList.add("focused");
+  const area = el("textarea", { class: "editing", rows: "1", spellcheck: "true", "aria-label": "Row text" });
   editingArea = area;
   area.value = r.text.toString();
   const body = r.element.querySelector(":scope > .line > .body");
@@ -254,17 +313,18 @@ function stopEditing() {
   focused = null;
   editingArea = null;
   closeMenu();
-  if (id && rows.has(id)) showRow(id);
+  const r = id && rows.get(id);
+  if (r && r.element) r.element.querySelector(":scope > .line").classList.remove("focused");
+  if (r) showRow(id);
 }
 
 // Name a row, so that `[[name]]` in its parent's text puts it there.
 function nameRow(id) {
   const r = rows.get(id);
   const line = r.element.querySelector(":scope > .line");
-  const input = el("input", { class: "naming", placeholder: "name", value: r.place.name || "", size: "12" });
-  const old = line.querySelector(":scope > .name");
-  if (old) old.remove();
-  line.querySelector(":scope > .bullet").after(input);
+  const input = el("input", { class: "naming", placeholder: "name", value: r.place.name || "", size: "12",
+    "aria-label": "Row name", pattern: "[A-Za-z0-9_-]*" });
+  line.querySelector(":scope > .name").replaceWith(input);
   const done = save => {
     if (!input.isConnected) return;
     const name = input.value.trim();
@@ -286,6 +346,9 @@ function nameRow(id) {
 
 function siblings(id) { return childrenOf(rows.get(id).place.parent).map(([k]) => k); }
 
+// The rows as they appear on screen, top to bottom.
+function visibleRows() { return [...outline.querySelectorAll(".row")].map(e => e.dataset.id); }
+
 function addRow(parent, after) {
   const list = childrenOf(parent).map(([k, r]) => [k, r.place.rank]);
   const at = after === null ? -1 : list.findIndex(([k]) => k === after);
@@ -295,6 +358,8 @@ function addRow(parent, after) {
   const place = { id, parent, rank: between(lo, hi) };
   rows.set(id, { place, text: new Text(), blocks: [] });
   change({ add: place });
+  focused = null;
+  editingArea = null;
   render();
   edit(id);
 }
@@ -306,20 +371,45 @@ function move(id, parent, rank) {
   redraw();
 }
 
+// The column of the cursor in its line, so moving up and down keeps it.
+function column(area) { return area.selectionStart - area.value.lastIndexOf("\n", area.selectionStart - 1) - 1; }
+
 function keys(e, id, area) {
   const r = rows.get(id);
-  const sib = siblings(id);
+  const sib = id === zoom ? [] : siblings(id);
   const i = sib.indexOf(id);
-  if (e.key === "Enter" && !e.shiftKey && area.selectionStart === area.value.length) {
+  const order = visibleRows();
+  const k = order.indexOf(id);
+  if (e.altKey && e.key === "ArrowRight") {
     e.preventDefault();
-    addRow(r.place.parent, id);
+    zoomTo(id);
+  } else if (e.altKey && e.key === "ArrowLeft") {
+    e.preventDefault();
+    if (zoom) zoomTo(rows.get(zoom).place.parent);
+  } else if (e.key === "ArrowUp" && !e.shiftKey && !area.value.slice(0, area.selectionStart).includes("\n") && k > 0) {
+    // Up from the first line goes to the row above, at the same column of its last line.
+    e.preventDefault();
+    const target = order[k - 1];
+    const text = rows.get(target).text.toString();
+    edit(target, text.lastIndexOf("\n") + 1 + Math.min(column(area), text.length - text.lastIndexOf("\n") - 1));
+  } else if (e.key === "ArrowDown" && !e.shiftKey && !area.value.slice(area.selectionEnd).includes("\n") && k + 1 < order.length) {
+    // Down from the last line goes to the row below, at the same column of its first line.
+    e.preventDefault();
+    const target = order[k + 1];
+    const text = rows.get(target).text.toString();
+    const first = text.indexOf("\n") < 0 ? text.length : text.indexOf("\n");
+    edit(target, Math.min(column(area), first));
+  } else if (e.key === "Enter" && !e.shiftKey && area.selectionStart === area.value.length) {
+    e.preventDefault();
+    // In the title, a new row goes first below it.
+    if (id === zoom) addRow(zoom, null); else addRow(r.place.parent, id);
   } else if (e.key === "Tab" && !e.shiftKey && i > 0) {
     // Indent: the row goes last under the row above it.
     e.preventDefault();
     const under = sib[i - 1];
     const last = childrenOf(under).pop();
     move(id, under, between(last ? last[1].place.rank : [], null));
-  } else if (e.key === "Tab" && e.shiftKey && r.place.parent) {
+  } else if (e.key === "Tab" && e.shiftKey && r.place.parent && r.place.parent !== zoom) {
     // Outdent: the row goes right after its parent.
     e.preventDefault();
     const parent = rows.get(r.place.parent);
@@ -327,16 +417,71 @@ function keys(e, id, area) {
     const at = uncles.findIndex(([k]) => k === r.place.parent);
     const next = uncles[at + 1];
     move(id, parent.place.parent, between(parent.place.rank, next ? next[1].place.rank : null));
-  } else if (e.key === "Backspace" && area.value === "" && childrenOf(id).length === 0) {
+  } else if (e.key === "Tab") {
     e.preventDefault();
-    const before = i > 0 ? sib[i - 1] : r.place.parent;
+  } else if (e.key === "Backspace" && area.value === "" && childrenOf(id).length === 0 && id !== zoom) {
+    e.preventDefault();
+    const before = k > 0 ? order[k - 1] : null;
     rows.delete(id);
     focused = null;
+    editingArea = null;
     change({ remove: id });
     render();
     if (before) edit(before);
   } else if (e.key === "Escape") {
     area.blur();
+  }
+}
+
+// ---- Dragging rows -----------------------------------------------------------------------------------
+
+let dragging = null;
+function dragStart(e, id) {
+  dragging = id;
+  e.dataTransfer.effectAllowed = "move";
+  e.dataTransfer.setData("text/plain", label(id));
+  rows.get(id).element.classList.add("dragging");
+}
+function dragEnd() {
+  if (dragging && rows.get(dragging)?.element) rows.get(dragging).element.classList.remove("dragging");
+  dragging = null;
+  for (const l of outline.querySelectorAll(".drop-before, .drop-after, .drop-inside")) l.classList.remove("drop-before", "drop-after", "drop-inside");
+}
+
+// Where a drop over a row puts the dragged row: before it, after it, or inside it as its last child.
+function dropPlace(e, line) {
+  const box = line.getBoundingClientRect();
+  const y = (e.clientY - box.top) / box.height;
+  if (y < 0.3) return "before";
+  if (y > 0.7 && e.clientX - box.left < box.width / 2) return "after";
+  return y > 0.7 || e.clientX - box.left >= box.width / 2 ? "inside" : "after";
+}
+
+function dragOver(e, id, line) {
+  if (!dragging || dragging === id || ancestors(id).includes(dragging)) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = "move";
+  const where = id === zoom ? "inside" : dropPlace(e, line);
+  line.classList.remove("drop-before", "drop-after", "drop-inside");
+  line.classList.add("drop-" + where);
+}
+
+function drop(e, id, line) {
+  const moving = dragging;
+  dragEnd();
+  if (!moving || moving === id || ancestors(id).includes(moving)) return;
+  e.preventDefault();
+  const where = id === zoom ? "inside" : dropPlace(e, line);
+  if (where === "inside") {
+    const last = childrenOf(id).filter(([k]) => k !== moving).pop();
+    move(moving, id, between(last ? last[1].place.rank : [], null));
+  } else {
+    const target = rows.get(id);
+    const list = childrenOf(target.place.parent).filter(([k]) => k !== moving);
+    const at = list.findIndex(([k]) => k === id);
+    const lo = where === "before" ? (at > 0 ? list[at - 1][1].place.rank : []) : target.place.rank;
+    const hi = where === "before" ? target.place.rank : (at + 1 < list.length ? list[at + 1][1].place.rank : null);
+    move(moving, target.place.parent, between(lo, hi));
   }
 }
 
@@ -414,7 +559,12 @@ function apply(event) {
       rows.set(s.place.id, { place: normalize(s.place), text, blocks: s.blocks });
     }
     focused = null;
+    editingArea = null;
+    zoomFromAddress();
     render();
+    // Until the server says otherwise, nothing is proposed. (An empty sharing state may not be sent.)
+    sharing = { members: [], proposed: false };
+    showSharing();
     say("Up to date");
   } else if (event.applied) {
     if (Number(event.applied.site) === site) return;
@@ -443,6 +593,10 @@ function apply(event) {
     if (r) { r.blocks = event.rendered.blocks; showRow(event.rendered.row); }
     // Rows below may use this row's definitions.
     for (const [id] of rows) if (id !== event.rendered.row && id !== focused) showRow(id);
+  } else if (event.sharing) {
+    sharing = event.sharing;
+    showSharing();
+    if (event.sharing.news) say(event.sharing.news);
   } else if (event.saved) {
     say("Saved");
   } else if (event.problem) {
@@ -502,29 +656,72 @@ async function connect() {
 
 function reconnect() { if (stream) stream.cancel(); }
 
+// Preview: the row zoomed into, or the first row, with its named rows put in place. Click again to hide it.
 document.getElementById("compose").addEventListener("click", async () => {
-  const first = childrenOf("")[0];
-  if (!first) return;
-  const response = await fetch(api + "/compose?row=" + encodeURIComponent(first[0]), withAuth());
-  const composed = ComposedMessage.toObject(ComposedMessage.decode(new Uint8Array(await response.arrayBuffer())), { arrays: true });
   const preview = document.getElementById("preview");
-  preview.replaceChildren(...blocks(composed.blocks, definitions(first[0])));
+  if (!preview.hidden) { preview.hidden = true; return; }
+  const row = zoom || (childrenOf("")[0] || [])[0];
+  if (!row) return;
+  const response = await fetch(api + "/compose?row=" + encodeURIComponent(row), withAuth());
+  const composed = ComposedMessage.toObject(ComposedMessage.decode(new Uint8Array(await response.arrayBuffer())), { arrays: true });
+  preview.replaceChildren(...blocks(composed.blocks, definitions(row)));
   preview.hidden = false;
+  preview.scrollIntoView({ behavior: "smooth" });
 });
 
-document.getElementById("publish").addEventListener("click", async () => {
+// ---- Sharing publicly, only when everyone who has edited agrees ----------------------------------------
+
+let me = null;            // the signed-in user
+let sharing = null;       // the latest sharing state from the server
+
+async function share(action) {
   await flush();
-  const response = await fetch(api + "/publish", withAuth({ method: "POST" }));
-  if (!response.ok) { say("Not published: " + await response.text(), true); return; }
-  const { pages } = await response.json();
-  say(`Published ${pages.length} page${pages.length === 1 ? "" : "s"}: ` + pages.map(p => "/" + p).join(", "));
-});
+  const r = await fetch(api + "/share", withAuth({ method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action }) }));
+  if (!r.ok) say(await r.text(), true);
+}
+
+function showSharing() {
+  const bar = document.getElementById("sharing");
+  const banner = document.getElementById("proposal");
+  if (!sharing || !me) { bar.replaceChildren(); banner.hidden = true; return; }
+  const members = sharing.members || [];
+  const mine = members.find(m => m.id === me.id);
+  const others = members.filter(m => m.id !== me.id);
+  if (!sharing.proposed) {
+    bar.replaceChildren(el("button", { type: "button", onclick: () => share("propose"),
+      title: others.length ? "Ask everyone who has edited this notebook to agree to share it publicly"
+        : "Put this notebook on the public site" }, "Share publicly"));
+  } else bar.replaceChildren();
+  const parts = [];
+  if (sharing.proposed) {
+    const approved = members.filter(m => m.approved).map(m => m.login);
+    const waiting = members.filter(m => !m.approved).map(m => m.login);
+    parts.push(el("div", { class: "who" },
+      el("strong", {}, `${sharing.proposer || "Someone"} proposed sharing this notebook publicly.`), " ",
+      el("span", { class: "people" }, approved.length ? `Approved: ${approved.join(", ")}.` : "",
+        waiting.length ? ` Waiting for ${waiting.join(", ")}.` : "")));
+    if (mine && !mine.approved) parts.push(el("button", { class: "primary", type: "button", onclick: () => share("approve") }, "Approve"));
+    // Everyone has agreed, but sharing did not finish: try again.
+    else if (waiting.length === 0) parts.push(el("button", { class: "primary", type: "button", onclick: () => share("approve") }, "Publish now"));
+    parts.push(el("button", { type: "button", onclick: () => share("decline") },
+      mine && mine.approved ? "Withdraw" : "Decline"));
+  } else if (sharing.news) {
+    parts.push(el("div", { class: "who" }, sharing.news,
+      ...(sharing.pages || []).map(p => [" ", el("a", { href: "/" + p, target: "_blank" }, "/" + p)]).flat()));
+    parts.push(el("button", { type: "button", onclick: () => { banner.hidden = true; } }, "Dismiss"));
+  }
+  banner.replaceChildren(...parts);
+  banner.hidden = parts.length === 0;
+}
 
 (async () => {
-  const proto = await (await fetch(server + "/_pudding/editor.proto")).text();
+  const proto = await (await fetch(server + "/_pudding/editor.proto?v=" + document.body.dataset.version)).text();
   const root = protobuf.parse(proto).root;
   EventMessage = root.lookupType("pudding.editor.Event");
   SubmitMessage = root.lookupType("pudding.editor.Submit");
   ComposedMessage = root.lookupType("pudding.editor.Composed");
+  const who = await fetch(server + "/api/auth/me", withAuth());
+  if (who.ok) me = await who.json();
   connect();
 })();

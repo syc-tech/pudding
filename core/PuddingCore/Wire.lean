@@ -162,6 +162,20 @@ message Problem {
   string reason = 2;
 }
 
+message Member {
+  string id = 1;
+  string login = 2;
+  bool approved = 3;
+}
+
+message Sharing {
+  repeated Member members = 1;
+  bool proposed = 2;
+  string proposer = 3;
+  string news = 4;
+  repeated string pages = 5;
+}
+
 oneof EventKind {
   Welcome welcome = 1;
   Applied applied = 2;
@@ -169,6 +183,7 @@ oneof EventKind {
   Saved saved = 4;
   Presence presence = 5;
   Problem problem = 6;
+  Sharing sharing = 7;
 }
 
 message Event {

@@ -423,12 +423,21 @@ places is a conflict, and neither copy is overwritten. Hidden files, `dist`,
 
 `lake exe pudding` serves an outline editor at `/editor/NOTEBOOK` to signed-in
 users. Each row is Markdown with `$math$`, `[[name]]` for a named child row and
-` ```penrose ` diagrams. Enter adds a row, Tab and Shift+Tab indent and
-outdent, clicking a row's bullet names it, and typing `/` in an empty row
-lists the kinds of block, taken from the schema the server sends. **Compose**
-shows the first row with its named rows in place, and **Publish** puts each
-top-level row on the site as a page at `NOTEBOOK/NAME.html`. `/editor` lists
-the notebooks. Math is typeset with KaTeX and diagrams are drawn with Penrose.
+` ```penrose ` diagrams, edited in place like a document. Enter adds a row, Tab
+and Shift+Tab indent and outdent, ↑ and ↓ move between rows, and typing `/` in
+an empty row lists the kinds of block, taken from the schema the server sends.
+Drag a row by its bullet to move it before, after or inside another. Clicking a
+bullet, or ⌥→, zooms into that row, which becomes the page's title;
+breadcrumbs and ⌥← lead back up, and the address keeps your place, so Back
+works. Hovering a row shows **name**, to name it for `[[name]]`. **Preview**
+shows the row you are in with its named rows in place. `/editor` lists the
+notebooks.
+
+**Sharing publicly needs everyone.** Whoever edits a notebook is one of its
+members. Any member can propose sharing it; it is published, each top-level row
+as a page at `NOTEBOOK/NAME.html`, only when every member has approved, and
+anyone declining ends the proposal. Approvals are for the content as it was, so
+an edit before everyone agrees asks everyone to approve again. Math is typeset with KaTeX and diagrams are drawn with Penrose.
 Both are built into the program, with KaTeX's fonts, so neither the editor nor
 published pages load anything from another site, and `pudding render` copies
 them next to the pages. Their addresses carry a version, so browsers keep them

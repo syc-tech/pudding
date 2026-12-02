@@ -1,5 +1,5 @@
 import PuddingCore.Room
-open Pudding PuddingDB
+open Pudding PuddingDB PuddingDB.History
 
 private def check (ok : Bool) (what : String) : IO Unit :=
   unless ok do throw (IO.userError what)
@@ -139,6 +139,31 @@ def main : IO Unit := IO.FS.withTempDir fun root => do
   let again ← Room.load root "ideas"
   check ((again.rows.get? "intro").map (·.text) == some live) "reloaded text"
   check ((again.rows.get? "proof").map (·.name) == some (some "proof")) "reloaded place"
+  -- Sharing publicly needs every member. Ada and Bo edit, so both must agree.
+  room := Room.submit room 45 { site := 1, seq := 20, changes := #[{ kind := some (.text { row := "proof", edits := Wire.ofEdits (Text.typeAt (room.rows.get! "proof").edits.toList 1 0 "Very ") }) }] } ("ada", "ada")
+  room := Room.submit room 46 { site := 2, seq := 21, changes := #[{ kind := some (.text { row := "intro", edits := Wire.ofEdits (Text.typeAt (room.rows.get! "intro").edits.toList 2 0 "# ") }) }] } ("bo", "bo")
+  check (room.members.map (·.2) == #["ada", "bo"]) "the people who edited are members"
+  let (r1, problem) ← Room.share root room ("ada", "ada") .propose
+  room := r1
+  check (problem.isNone && room.proposal.isSome) "proposed"
+  -- An edit before everyone agrees clears the approvals.
+  room := Room.submit room 47 { site := 1, seq := 22, changes := #[{ kind := some (.text { row := "proof", edits := Wire.ofEdits (Text.typeAt (room.rows.get! "proof").edits.toList 1 0 "!") }) }] } ("ada", "ada")
+  check ((room.proposal.map (·.approvals)) == some #[]) "an edit clears approvals"
+  let (r2, _) ← Room.share root room ("bo", "bo") .approve
+  room := r2
+  check (room.proposal.isSome) "one approval is not enough"
+  let before ← (← History.Version.current root).state (· == publicScope)
+  check ((before.query Page publicScope).toOption.getD #[]).isEmpty "nothing is public yet"
+  let (r3, _) ← Room.share root room ("ada", "ada") .approve
+  room := r3
+  check room.proposal.isNone "everyone agreed"
+  let after ← (← History.Version.current root).state (· == publicScope)
+  check (((after.query Page publicScope).toOption.getD #[]).map (·.path) == #["ideas/intro.html"]) "published once everyone agreed"
+  -- A decline ends a proposal.
+  let (r4, _) ← Room.share root room ("bo", "bo") .propose
+  let (r5, _) ← Room.share root r4 ("ada", "ada") .decline
+  room := r5
+  check room.proposal.isNone "declined"
   -- Removing a row removes the rows below it.
   room := Room.submit room 50 { site := 1, seq := 11, changes := #[{ kind := some (.remove "intro") }] }
   check room.rows.isEmpty "removed with its children"

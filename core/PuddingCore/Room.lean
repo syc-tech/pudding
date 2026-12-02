@@ -32,6 +32,15 @@ structure LiveRow where
   layout : Option MarkdownFormat.Layout := some .dflt
   deriving Inhabited
 
+/-- A proposal to share the notebook publicly. Approvals are for the content as it was when given, so an
+edit before everyone agrees clears them. -/
+structure Proposal where
+  proposer : String
+  /-- A hash of the pages the approvals are for. -/
+  content : String
+  approvals : Array String
+  deriving Inhabited, BEq, Encode, Decode
+
 structure Room where
   root : System.FilePath
   notebook : String
@@ -44,6 +53,11 @@ structure Room where
   /-- When the first unsaved change and the last change were made, in milliseconds. -/
   firstChange : Nat := 0
   lastChange : Nat := 0
+  /-- Everyone who has edited the notebook, by user id and login. Sharing it publicly needs all of them. -/
+  members : Array (String × String) := #[]
+  proposal : Option Proposal := none
+  /-- The sharing state changed and is not saved yet. -/
+  metaDirty : Bool := false
 
 /-- Parse a row's text into blocks with their layout. -/
 def LiveRow.reparse (r : LiveRow) : LiveRow :=
@@ -63,6 +77,12 @@ def load (root : System.FilePath) (notebook : String) : IO Room := do
   let mut room : Room := { root, notebook, base := head.id }
   if let (some log, some commit) := (head.log, head.commit) then
     for (name, t) in ← pointers log commit (scopeOf notebook) do
+      if name == "meta/members" then
+        room := { room with members := (decode t.value : Except String (Array (String × String))).toOption.getD #[] }
+        continue
+      if name == "meta/proposal" then
+        room := { room with proposal := (decode t.value : Except String Proposal).toOption }
+        continue
       let some id := (name.dropPrefix "row/").toString |> fun s => if name.startsWith "row/" then some s else none
         | continue
       let .ok (row : Outline.Row) := decode t.value | continue
@@ -82,6 +102,62 @@ def welcome (room : Room) (site : Nat) : Wire.Event :=
     ({ place := some (r.place id), text := Wire.ofEdits r.edits.toList,
        blocks := match r.blocks with | .seq bs => bs.map Wire.ofValue | _ => #[] } : Wire.RowState)
   { kind := some (.welcome { site := site.toUInt64, version := room.base, rows, blocks := some (Wire.ofSchema blockSchema.schema) }) }
+
+/-- Who has approved, and the state of sharing, for browsers. -/
+def sharingEvent (room : Room) (news : String := "") (pages : Array String := #[]) : Wire.Event :=
+  let approvals := (room.proposal.map (·.approvals)).getD #[]
+  let proposer := (room.proposal.bind fun p => (room.members.find? (·.1 == p.proposer)).map (·.2)).getD ""
+  let members : Array Wire.Member := room.members.map fun (id, login) => { id, login, approved := approvals.contains id }
+  let sharing : Wire.Sharing := { members, proposed := room.proposal.isSome, proposer, news, pages }
+  { kind := some (.sharing sharing) }
+
+/-- The notebook's content, as it would be shared: a hash of its pages. -/
+def contentHash (pages : Array Page) : String := toString (hash (encode pages))
+
+/-- A row and everything below it, composed. -/
+def compose (room : Room) (id : String) : Array Block :=
+  let rows : Outline.Rows := ⟨Std.TreeMap.ofList (room.rows.toList.map fun (k, r) => (k, r.row))⟩
+  rows.compose id
+
+/-- The notebook as site pages: each top-level row, composed, at `NOTEBOOK/NAME.html`, or its id if it has
+no name. The title is the first heading, or else the row's name. -/
+def pages (room : Room) : Array Page :=
+  let top := room.rows.toArray.filter (·.2.parent.isEmpty) |>.qsort (fun a b => Outline.before (a.1, a.2.row) (b.1, b.2.row))
+  top.map fun (id, r) =>
+    let blocks := compose room id
+    let title := (blocks.findSome? fun | .heading _ xs => some (String.join (xs.toList.map Inline.plain)) | _ => none).getD
+      (r.name.getD id)
+    ⟨room.notebook ++ "/" ++ r.name.getD id ++ ".html", title, blocks⟩
+
+/-- Replace the notebook's pages on the site with these, in one commit. Pages under `NOTEBOOK/` belong
+to the notebook; no other page is changed. -/
+def publishPages (root : System.FilePath) (author notebook : String) (pages : Array Page) : IO (Except String String) := do
+  for page in pages do
+    if let .error e := page.checkedPath then return .error e
+  let head ← Version.current root
+  let state ← head.state (· == publicScope)
+  let old := (state.query Page publicScope).toOption.getD #[]
+  -- Only pages that changed are replaced; an unchanged page stays as it is.
+  let mine := (old.filter (·.path.startsWith (notebook ++ "/"))).map encode
+  let new := pages.map encode
+  let remove := mine.filter (!new.contains ·)
+  let add := new.filter (!mine.contains ·)
+  if remove.isEmpty && add.isEmpty then return .ok head.id
+  let tx : Transaction := { base := head.id, «message» := s!"Publish {notebook}", changes := #[⟨publicScope, add, remove⟩] }
+  match ← publish root author tx with
+  | .ok id => return .ok id
+  | .error e => return .error s!"{repr e}"
+
+/-- After an edit: approvals were for the old content, so they no longer count. -/
+def contentChanged (room : Room) : Room :=
+  match room.proposal with
+  | some p =>
+    let now := contentHash (pages room)
+    if p.content == now || p.approvals.isEmpty then room
+    else
+      let room := { room with proposal := some { p with content := now, approvals := #[] }, metaDirty := true }
+      { room with events := room.events.push (sharingEvent room "The notebook changed, so everyone needs to approve again.") }
+  | none => room
 
 /-- Whether `id` is `ancestor` or below it. -/
 partial def below (rows : Std.HashMap String LiveRow) (id ancestor : String) (fuel := 10000) : Bool :=
@@ -134,7 +210,7 @@ def applyChange (rows : Std.HashMap String LiveRow) (c : Wire.Change) :
   | none => throw "a change has no kind"
 
 /-- Apply a browser's changes, all or none. Returns the room, and whether anything changed. -/
-def submit (room : Room) (now : Nat) (s : Wire.Submit) : Room := Id.run do
+def submit (room : Room) (now : Nat) (s : Wire.Submit) (author : String × String := ("", "")) : Room := Id.run do
   let mut room := room
   if let some p := s.presence then
     room := { room with events := room.events.push { kind := some (.presence { p with site := s.site }) } }
@@ -167,55 +243,71 @@ def submit (room : Room) (now : Nat) (s : Wire.Submit) : Room := Id.run do
         events := events.push { kind := some (.rendered { row := id, blocks }) }
     let dirty := (changed ++ gone).foldl (·.insert ·) room.dirty
     let firstChange := if room.dirty.isEmpty then now else room.firstChange
-    return { room with rows, events, dirty, lastChange := now, firstChange }
+    let next := { room with rows, events, dirty, lastChange := now, firstChange }
+    -- Whoever edits is a member, and must agree to any sharing.
+    let next := if author.1.isEmpty || next.members.any (·.1 == author.1) then next
+      else
+        let joined := { next with members := next.members.push author, metaDirty := true }
+        { joined with events := joined.events.push (sharingEvent joined) }
+    return contentChanged next
 
 /-- Whether it is time to save: a pause of `idle` milliseconds, or `most` since the first unsaved change. -/
 def due (room : Room) (now : Nat) (idle := 1000) (most := 5000) : Bool :=
-  !room.dirty.isEmpty && (now - room.lastChange ≥ idle || now - room.firstChange ≥ most)
+  (room.metaDirty || !room.dirty.isEmpty) && (now - room.lastChange ≥ idle || now - room.firstChange ≥ most)
 
 /-- Save the changed rows in one commit, based on the version the room last saved. -/
 def save (room : Room) (author : String) : IO Room := do
-  if room.dirty.isEmpty then return room
+  if room.dirty.isEmpty && !room.metaDirty then return room
   let scope := scopeOf room.notebook
   let moves : Array Move := room.dirty.toArray.qsort (· < ·) |>.map fun id =>
     match room.rows.get? id with
     | some r => ⟨scope, pointerOf id, some { value := encode r.row, layout := some (encode r.layout) }⟩
     | none => ⟨scope, pointerOf id, none⟩
+  let moves := if !room.metaDirty then moves else moves ++ #[
+    ⟨scope, "meta/members", some { value := encode room.members }⟩,
+    ⟨scope, "meta/proposal", room.proposal.map fun p => { value := encode p }⟩]
   let tx : Transaction := { base := room.base, «message» := s!"Edit {room.notebook}", changes := #[], moves := some moves }
   match ← publish room.root author tx with
   | .ok id =>
-    return { room with base := id, dirty := {}, events := room.events.push { kind := some (.saved { version := id }) } }
+    return { room with base := id, dirty := {}, metaDirty := false, events := room.events.push { kind := some (.saved { version := id }) } }
   | .error e =>
     -- Someone else changed the same rows. Keep the edits, and say so.
     return { room with events := room.events.push { kind := some (.problem { reason := s!"not saved: {repr e}" }) } }
 
-/-- A row and everything below it, composed. -/
-def compose (room : Room) (id : String) : Array Block :=
-  let rows : Outline.Rows := ⟨Std.TreeMap.ofList (room.rows.toList.map fun (k, r) => (k, r.row))⟩
-  rows.compose id
+inductive ShareAction where
+  | propose | approve | decline
+  deriving BEq
 
-/-- The notebook as site pages: each top-level row, composed, at `NOTEBOOK/NAME.html`, or its id if it has
-no name. The title is the first heading, or else the row's name. -/
-def pages (room : Room) : Array Page :=
-  let top := room.rows.toArray.filter (·.2.parent.isEmpty) |>.qsort (fun a b => Outline.before (a.1, a.2.row) (b.1, b.2.row))
-  top.map fun (id, r) =>
-    let blocks := compose room id
-    let title := (blocks.findSome? fun | .heading _ xs => some (String.join (xs.toList.map Inline.plain)) | _ => none).getD
-      (r.name.getD id)
-    ⟨room.notebook ++ "/" ++ r.name.getD id ++ ".html", title, blocks⟩
-
-/-- Replace the notebook's pages on the site with these, in one commit. Pages under `NOTEBOOK/` belong
-to the notebook; no other page is changed. -/
-def publishPages (root : System.FilePath) (author notebook : String) (pages : Array Page) : IO (Except String String) := do
-  for page in pages do
-    if let .error e := page.checkedPath then return .error e
-  let head ← Version.current root
-  let state ← head.state (· == publicScope)
-  let old := (state.query Page publicScope).toOption.getD #[]
-  let remove := (old.filter (·.path.startsWith (notebook ++ "/"))).map encode
-  let tx : Transaction := { base := head.id, «message» := s!"Publish {notebook}", changes := #[⟨publicScope, pages.map encode, remove⟩] }
-  match ← publish root author tx with
-  | .ok id => return .ok id
-  | .error e => return .error s!"{repr e}"
+/-- Act on sharing as a user. When every member has approved the same content, the pages are published. -/
+def share (root : System.FilePath) (room : Room) (user : String × String) (action : ShareAction) : IO (Room × Option String) := do
+  let mut room := room
+  -- Someone who proposes or approves takes part, even before editing.
+  unless room.members.any (·.1 == user.1) do room := { room with members := room.members.push user, metaDirty := true }
+  let content := contentHash (pages room)
+  match action, room.proposal with
+  | .propose, some _ => return (room, some "A proposal to share is already open.")
+  | .propose, none =>
+    room := { room with proposal := some ⟨user.1, content, #[user.1]⟩, metaDirty := true }
+    room := { room with events := room.events.push (sharingEvent room s!"{user.2} proposed sharing this notebook publicly.") }
+  | .approve, none => return (room, some "Nothing has been proposed.")
+  | .approve, some p =>
+    let p := if p.content == content then p else { p with content, approvals := #[] }
+    let p := if p.approvals.contains user.1 then p else { p with approvals := p.approvals.push user.1 }
+    room := { room with proposal := some p, metaDirty := true }
+    room := { room with events := room.events.push (sharingEvent room s!"{user.2} approved.") }
+  | .decline, none => return (room, some "Nothing has been proposed.")
+  | .decline, some _ =>
+    room := { room with proposal := none, metaDirty := true }
+    room := { room with events := room.events.push (sharingEvent room s!"{user.2} declined, so the notebook stays private.") }
+  -- Everyone agrees: share it.
+  if let some p := room.proposal then
+    if room.members.all (fun (id, _) => p.approvals.contains id) then
+      let ps := pages room
+      match ← publishPages root user.1 room.notebook ps with
+      | .ok _ =>
+        room := { room with proposal := none, metaDirty := true }
+        room := { room with events := room.events.push (sharingEvent room "Everyone agreed, so the notebook is now public." (ps.map (·.path))) }
+      | .error e => return (room, some e)
+  return (room, none)
 
 end Pudding.Room

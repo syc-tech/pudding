@@ -134,11 +134,12 @@ def endpoint (root : System.FilePath) : Endpoint := fun parts req => do
       let site ← withRoom root notebook fun room =>
         pure ({ room with nextSite := room.nextSite + 1 }, room.nextSite)
       (← openRooms).atomically (modify fun st => { st with owners := st.owners.insert (notebook, site) p.user.id })
-      let welcome ← withRoom root notebook fun room => pure (room, (Room.welcome room site, room.events.size))
+      let welcome ← withRoom root notebook fun room =>
+        pure (room, (Room.welcome room site, Room.sharingEvent room, room.events.size))
       let builder := (Response.ok.header! "Content-Type" "application/x-protobuf").header! "Cache-Control" "no-store"
       return some (← builder.stream fun stream => do
-        stream.send { data := frameBytes welcome.1 }
-        let mut next := welcome.2
+        stream.send { data := frameBytes welcome.1 ++ frameBytes welcome.2.1 }
+        let mut next := welcome.2.2
         repeat
           let wake ← (← roomsChanged).wait
           let events ← withRoom root notebook fun room => pure (room, room.events.extract next room.events.size)
@@ -158,17 +159,25 @@ def endpoint (root : System.FilePath) : Endpoint := fun parts req => do
       let owner ← (← openRooms).atomically do return (← get).owners.get? (notebook, s.site.toNat)
       unless owner == some p.user.id do return some (← Response.forbidden.text "Not your site")
       let now ← nowMs
-      withRoom root notebook fun room => pure (Room.submit room now s, ())
+      withRoom root notebook fun room => pure (Room.submit room now s (p.user.id, p.user.login), ())
       (← roomsChanged).notify
       return some (← (Response.withStatus .noContent).text "")
-    | "publish", .post =>
+    | "share", .post =>
+      -- Propose sharing publicly, approve or decline. It happens only when every member agrees.
       unless p.canEdit do return some (← Response.forbidden.text "Editor access required")
       unless sameOrigin req || (header? req (.ofString! "authorization")).isSome do
         return some (← Response.forbidden.text "Invalid request origin")
-      let pages ← withRoom root notebook fun room => pure (room, Room.pages room)
-      match ← Room.publishPages root p.user.id notebook pages with
-      | .ok _ => return some (← Response.ok.json (Lean.Json.mkObj [("pages", Lean.toJson (pages.map (·.path)))]).compress)
-      | .error e => return some (← Response.badRequest.text e)
+      let some text ← readTextBody req.body 1000 | return some (← Response.badRequest.text "Invalid request")
+      let action ← match (Lean.Json.parse text >>= (·.getObjValAs? String "action")).toOption with
+        | some "propose" => pure Room.ShareAction.propose
+        | some "approve" => pure .approve
+        | some "decline" => pure .decline
+        | _ => return some (← Response.badRequest.text "Expected propose, approve or decline")
+      let problem ← withRoom root notebook fun room => Room.share root room (p.user.id, p.user.login) action
+      (← roomsChanged).notify
+      match problem with
+      | some e => return some (← (Response.withStatus .conflict).text e)
+      | none => return some (← (Response.withStatus .noContent).text "")
     | "compose", .get =>
       let some row := req.line.uri.query.get "row" | return some (← Response.badRequest.text "Which row?")
       let blocks ← withRoom root notebook fun room => pure (room, Room.compose room row)

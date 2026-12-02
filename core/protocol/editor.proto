@@ -133,6 +133,21 @@ message Problem {
   uint64 seq = 1;
   string reason = 2;
 }
+// Who has edited the notebook, and whether everyone agrees to share it publicly.
+message Member {
+  string id = 1;
+  string login = 2;
+  bool approved = 3;
+}
+message Sharing {
+  repeated Member members = 1;
+  // A proposal to share is open, made by this login.
+  bool proposed = 2;
+  string proposer = 3;
+  // What happened last, for everyone to see.
+  string news = 4;
+  repeated string pages = 5;
+}
 message Event {
   oneof kind {
     Welcome welcome = 1;
@@ -141,6 +156,7 @@ message Event {
     Saved saved = 4;
     Presence presence = 5;
     Problem problem = 6;
+    Sharing sharing = 7;
   }
 }
 

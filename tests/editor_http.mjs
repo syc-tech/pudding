@@ -133,11 +133,17 @@ const served = await (await fetch(base + "/_pudding/editor.js")).text();
 if (served !== (await import("node:fs")).readFileSync(join(here, "..", "core", "editor", "editor.js"), "utf8")) fail("editor.js is out of date in the build");
 const page = await (await fetch(base + "/editor/ideas")).text();
 if (!page.includes('data-notebook="ideas"')) fail("the editor page");
-// Publishing puts the notebook's top-level row on the site, with math drawn from local copies.
-r = await fetch(base + "/api/editor/ideas/publish", { method: "POST", headers: later.auth });
-if (!r.ok) fail(`publish: ${r.status} ${await r.text()}`);
-const { pages } = await r.json();
-if (JSON.stringify(pages) !== '["ideas/r1.html"]') fail(`published: ${JSON.stringify(pages)}`);
+// Sharing publicly needs everyone who edited: Ada proposes, and nothing is public until Bo agrees.
+const shareAs = (who, action) => fetch(base + "/api/editor/ideas/share", { method: "POST",
+  headers: { ...who.auth, "Content-Type": "application/json" }, body: JSON.stringify({ action }) });
+r = await shareAs(ada, "propose");
+if (r.status !== 204) fail(`propose: ${r.status} ${await r.text()}`);
+if ((await fetch(base + "/ideas/r1.html")).ok) fail("shared before everyone agreed");
+r = await shareAs(later, "approve");
+if (r.status !== 204) fail(`approve: ${r.status} ${await r.text()}`);
+await sleep(200);
+const shared = later.events.filter(e => e.sharing).pop();
+if (!shared || JSON.stringify(shared.sharing.pages) !== '["ideas/r1.html"]') fail(`sharing news: ${JSON.stringify(shared)}`);
 const published = await (await fetch(base + "/ideas/r1.html")).text();
 if (!published.includes('class="math"') || !published.includes("/_pudding/page.js")) fail("published page");
 // Nothing comes from another site: KaTeX, its fonts and Penrose are served from here.

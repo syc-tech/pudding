@@ -12,15 +12,21 @@
 <script defer src="/_pudding/editor.js?v={{version}}"></script>
 </head>
 <body data-notebook="{{notebook}}" data-version="{{version}}">
-<header>
-  <h1>{{notebook}}</h1>
+<header class="bar">
+  <a class="brand" href="/editor" title="All notebooks">Pudding</a>
+  <nav id="crumbs" aria-label="Where you are"></nav>
   <span id="status" role="status"></span>
-  <a href="/editor">Notebooks</a>
-  <button id="compose" type="button" title="Show the first row with its named rows put in place">Compose</button>
-  <button id="publish" type="button" title="Put each top-level row on the site as a page">Publish</button>
+  <div id="sharing"></div>
+  <button id="compose" type="button" title="Show this notebook with its named rows put in place">Preview</button>
+  <a class="account" href="/account" title="Your account">Account</a>
 </header>
+<div id="proposal" hidden></div>
 <main id="outline"></main>
 <section id="preview" hidden></section>
-<footer>Enter: new row · Tab / Shift+Tab: indent / outdent · <code>[[name]]</code>: a named child row · <code>$x$</code>: math · <code>/</code>: kinds of block</footer>
+<footer>
+  <kbd>Enter</kbd> new row · <kbd>Tab</kbd> / <kbd>⇧Tab</kbd> indent · <kbd>↑</kbd> <kbd>↓</kbd> move ·
+  <kbd>⌥→</kbd> / <kbd>⌥←</kbd> zoom in and out · drag a bullet to move a row ·
+  <code>[[name]]</code> a named row · <code>$x$</code> math · <code>/</code> kinds of block
+</footer>
 </body>
 </html>
