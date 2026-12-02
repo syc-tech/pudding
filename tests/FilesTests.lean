@@ -1,5 +1,14 @@
 import PuddingCore.Files
+import PuddingDB.Service
 open Pudding PuddingDB PuddingDB.History PuddingDB.Repo
+
+/-- The application's type. It knows nothing about Markdown. -/
+structure Todo where
+  done : Bool
+  title : Array Inline
+  deriving Encode, Decode, BEq
+
+@[instance_reducible] def todoSchema : HasSchema Todo := by pudding_schema
 
 private def check (ok : Bool) (what : String) : IO Unit :=
   unless ok do throw (IO.userError what)
@@ -28,6 +37,47 @@ private def replaceText (root : System.FilePath) (path text : String) : IO Unit 
   let tx : Transaction := { base := head.id, message := "Edit", changes := #[], moves := some #[(⟨Files.scope, path, some (Files.text.read text)⟩ : Move)] }
   let .ok _ ← publish root "app" tx
     | throw (IO.userError "the app's commit was refused")
+
+/-- Through the server: register the rule as data, query `Todo`s, write one back, sync to disk. -/
+def serverTranslates (root site : System.FilePath) : IO Unit := do
+  discard <| Pudding.Auth.addUser root "admin" .admin "correct horse battery"
+  let .success _ token ← Pudding.Auth.login root "admin" "correct horse battery" | throw (IO.userError "login")
+  let call := fun (fields : List (String × Lean.Json)) => Service.handle root (Lean.Json.mkObj (("token", Lean.toJson token) :: fields))
+  IO.FS.writeFile (site / "todo.md") "# Week\n\n* [ ] buy  milk\n* [x] call _Ada_\n\nNotes.\n"
+  discard <| Files.sync root site "me"
+  let head ← Version.current root
+  let ruleMove : Move := ⟨Translate.scope, "markdown-todo", some { value := encode todoRule }⟩
+  let tx : Transaction := { base := head.id, message := "Add a rule", changes := #[], moves := some #[ruleMove] }
+  let .ok _ ← publish root "admin" tx | throw (IO.userError "rule refused")
+  -- A type query for `Todo` finds the Markdown task items.
+  let schema := Lean.toJson todoSchema.schema
+  let reply ← call [("op", "query"), ("language", "type"), ("spec", schema), ("origins", true)]
+  let rows ← IO.ofExcept (reply.getObjValAs? (Array Value) "rows")
+  let todos ← IO.ofExcept (rows.mapM fun v => (decode v : Except String Todo))
+  check (todos.size == 2 && todos.any (·.title == #[.text "call ", .emphasis #[.text "Ada"]]))
+    s!"type query: {reply.compress}"
+  -- SQL sees them too.
+  let reply ← call [("op", "query"), ("language", "sql"), ("spec", "select .title from Todo where .done = true"),
+    ("aliases", Lean.toJson [("Todo", todoSchema.schema)])]
+  check ((reply.getObjValAs? (Array Lean.Json) "rows").toOption.map (·.size) == some 1) s!"sql: {reply.compress}"
+  -- Write the first one back as done, through the server.
+  let found ← IO.ofExcept ((← call [("op", "query"), ("language", "type"), ("spec", schema), ("origins", true)]).getObjValAs?
+    (Array Lean.Json) "origins")
+  let some first := found.find? fun o => (o.getObjValAs? Value "value").toOption.bind (fun v => (decode v : Except String Todo).toOption)
+      |>.any (!·.done) | throw (IO.userError "no open todo")
+  let origin ← IO.ofExcept (first.getObjVal? "origin")
+  let head ← Version.current root
+  let done := encode ({ done := true, title := #[.text "buy oat milk"] } : Todo)
+  let reply ← call [("op", "put"), ("base", Lean.toJson head.id), ("origin", origin), ("value", Lean.toJson done)]
+  check (reply.getObjValAs? String "id").isOk s!"put: {reply.compress}"
+  -- The file on disk changes in one line.
+  discard <| Files.sync root site "me"
+  check ((← IO.FS.readFile (site / "todo.md")) == "# Week\n\n* [x] buy oat milk\n* [x] call _Ada_\n\nNotes.\n")
+    "the write reaches the file"
+  -- A value of another shape is refused.
+  let head ← Version.current root
+  let reply ← call [("op", "put"), ("base", Lean.toJson head.id), ("origin", origin), ("value", Lean.toJson (encode "x"))]
+  check ((reply.getObjValAs? String "error").toOption == some "rejected") "a wrong shape is refused"
 
 def main : IO Unit := IO.FS.withTempDir fun root => do
   let site := root / "site"
@@ -98,4 +148,5 @@ def main : IO Unit := IO.FS.withTempDir fun root => do
   IO.FS.writeFile (root / ".pudding" / "files-synced") (emptyId ++ "\n")
   discard <| Files.sync root copy "me"
   check ((← IO.FS.readFile (copy / "todo.md")) == (← IO.FS.readFile (site / "todo.md"))) "checkout is exact"
+  serverTranslates root site
   IO.println "files tests passed"

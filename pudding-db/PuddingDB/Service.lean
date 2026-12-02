@@ -1,4 +1,5 @@
 import PuddingDB.Client
+import PuddingDB.Translate
 import PuddingCore.Auth
 
 namespace PuddingDB.Service
@@ -49,6 +50,18 @@ def handle (root : System.FilePath) (args : Lean.Json) : IO Lean.Json := do
     | .throttled => return err "throttled"
   let .ok token := args.getObjValAs? String "token" | return err "unauthorized"
   let some actor ← Pudding.Auth.authenticate root token | return err "unauthorized"
+  if op == "put" then
+    -- Write a translated object back where it was read from.
+    unless actor.user.role == .admin do return err "forbidden"
+    let .ok base := args.getObjValAs? String "base" | return err "invalid_request"
+    let .ok origin := args.getObjValAs? Translate.Origin "origin" | return err "invalid_request"
+    let .ok value := args.getObjValAs? Value "value" | return err "invalid_request"
+    return ← Pudding.withAccountLock root false do
+      let some current ← Pudding.Auth.authenticate root token | return err "unauthorized"
+      unless current.user.role == .admin do return err "forbidden"
+      match ← Translate.put root current.user.id base origin value with
+      | .ok id => return Lean.Json.mkObj [("id", toJson id)]
+      | .error e => return err "rejected" (toJson e)
   if op == "commit" then
     unless actor.user.role == .admin do return err "forbidden"
     let .ok tx := args.getObjValAs? Transaction "transaction" | return err "invalid_transaction"
@@ -85,8 +98,18 @@ def handle (root : System.FilePath) (args : Lean.Json) : IO Lean.Json := do
       diff .empty (← version.state)⟩
     return Lean.Json.mkObj [("commit", toJson view)]
   if op == "query" then
-    match ← query actor.user.role args (← version.view visible) with
-    | .ok result => return result.setObjVal! "commit" (toJson id)
+    let rules ← Translate.rules version
+    let view := Translate.translated (← version.view visible) (rules.map (·.2))
+    match ← query actor.user.role args view with
+    | .ok result =>
+      let result := result.setObjVal! "commit" (toJson id)
+      -- On request, say where each translated object of this type was read from, so it can be written.
+      if (args.getObjValAs? Bool "origins").toOption == some true then
+        if let .ok schema := (args.getObjVal? "spec" >>= fromJson? : Except String Schema) then
+          let found ← Translate.origins version visible rules schema
+          return result.setObjVal! "origins" (toJson (found.map fun (v, o) =>
+            Lean.Json.mkObj [("value", toJson v), ("origin", toJson o)]))
+      return result
     | .error e => return err "invalid_query" (toJson e)
   let all ← version.state (· == publicScope)
   return Lean.Json.mkObj [("id", toJson id), ("values", toJson (all.roots publicScope))]

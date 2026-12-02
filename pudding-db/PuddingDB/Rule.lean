@@ -1,5 +1,6 @@
 import PuddingDB.Lens
 import PuddingDB.Value
+import PuddingDB.Instances
 
 /-! Translations between shapes of objects, written as two patterns with shared variables. A rule is
 data, so applications register rules with the server instead of importing each other's formats. -/
@@ -13,7 +14,7 @@ inductive Pat where
   | lit (v : Value)
   | seq (items : List Pat)
   | ctor (name : String) (args : List (String × Pat))
-  deriving Inhabited, Repr
+  deriving Inhabited, Repr, Encode, Decode
 
 abbrev Bindings := List (Nat × Value)
 
@@ -68,7 +69,7 @@ end Pat
 structure Rule where
   source : Pat
   view : Pat
-  deriving Inhabited, Repr
+  deriving Inhabited, Repr, Encode, Decode
 
 namespace Lens
 
@@ -116,7 +117,7 @@ def Rule.lens (r : Rule) : Lens Value Value :=
 inductive Step where
   | arg (name : String)
   | item (index : Nat)
-  deriving DecidableEq, Repr, Inhabited
+  deriving DecidableEq, Repr, Inhabited, Lean.ToJson, Lean.FromJson
 
 def Value.at? : Value → List Step → Option Value
   | v, [] => some v

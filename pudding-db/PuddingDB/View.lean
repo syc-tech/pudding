@@ -27,6 +27,11 @@ private partial def visit (value : Value) : StateM Loaded Unit := do
 /-- A view of some values that are not stored. Tests compare stored views with this. -/
 def ofValues (values : Array Value) : View := ofLoaded ((values.forM visit : StateM Loaded Unit).run {}).2
 
+/-- The view with more values, such as objects translated by rules, and everything inside them. -/
+def extend (v : View) (extra : Array Value) : View :=
+  ofLoaded ((extra.forM visit : StateM Loaded Unit).run
+    { objects := v.objects, values := v.values, triples := v.triples }).2
+
 def load (log : Log) (commit : Repo.Commit) (visible : String → Bool) : IO View := do
   return ofLoaded (← loadState log.store commit.state visible)
 

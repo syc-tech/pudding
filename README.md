@@ -345,6 +345,15 @@ is checked to read back exactly as written, and a write that would not is
 refused. The three lens laws are proved for every rule. That a write to a
 well-formed rule always succeeds is tested, not yet proved.
 
+The server keeps rules in the `rules` scope, one pointer per rule. Type, SQL
+and Datalog queries see the visible objects and what the rules read from them,
+so a Lean application can query `Todo` while the todos live in Markdown files.
+A type query with `"origins": true` also says where each translated object was
+read from. The `put` operation writes a changed object back there: the rest of
+the pointer's target and its layout stay as they were, so the next
+`files sync` changes one line of the file. Translated objects are not
+translated again, and rules do not yet say where new objects should go.
+
 ## Files as objects
 
 `MarkdownFormat.format` reads a Markdown file as blocks, which the database
