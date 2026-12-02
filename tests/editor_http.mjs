@@ -127,6 +127,9 @@ await sleep(500);
 await start();
 const later = await browser("bo");
 if (later.rows.get("r1")?.toString() !== expected) fail(`after a restart: ${later.rows.get("r1")}`);
+// The server serves the editor's current files, not ones from an older build.
+const served = await (await fetch(base + "/_pudding/editor.js")).text();
+if (served !== (await import("node:fs")).readFileSync(join(here, "..", "core", "editor", "editor.js"), "utf8")) fail("editor.js is out of date in the build");
 const page = await (await fetch(base + "/editor/ideas")).text();
 if (!page.includes('data-notebook="ideas"')) fail("the editor page");
 later.cancel();

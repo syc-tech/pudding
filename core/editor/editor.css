@@ -16,7 +16,9 @@ footer { color: var(--muted); font-size: .8rem; text-align: center; padding: 2re
 .row .children { margin-left: 1.4rem; border-left: 1px solid var(--line); padding-left: .4rem; }
 .line { display: flex; gap: .5rem; align-items: flex-start; border-radius: 6px; padding: .1rem .25rem; }
 .line.others { box-shadow: inset 3px 0 0 var(--accent); }
-.bullet { color: var(--muted); user-select: none; padding-top: .05rem; }
+.bullet { color: var(--muted); user-select: none; background: none; border: 0; padding: .05rem .2rem 0; line-height: 1.5; }
+.bullet:hover, .bullet:focus { color: var(--accent); }
+.naming { font: .8rem ui-monospace, monospace; color: var(--text); background: var(--tint); border: 1px solid var(--accent); border-radius: 4px; padding: 0 .3rem; }
 .name { font-size: .75rem; color: var(--accent); background: var(--tint); border-radius: 4px; padding: 0 .3rem; margin-top: .2rem; }
 .body { flex: 1; min-height: 1.5em; outline: none; }
 .body > :first-child { margin-top: 0; }

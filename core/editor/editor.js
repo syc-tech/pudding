@@ -17,6 +17,7 @@ let schema = null;         // the structure of blocks, from the server
 let pending = [];
 let flushTimer = null;
 let focused = null;        // id of the row being edited
+let editingArea = null;    // its text box
 
 const say = (text, problem = false) => {
   statusLine.textContent = text;
@@ -161,6 +162,16 @@ function childrenOf(parent) {
     .sort(([a, x], [b, y]) => compareRanks(x.place.rank, y.place.rank) || (a < b ? -1 : 1));
 }
 
+/** Draw the outline again, and keep editing the same row with the cursor where it was. */
+function redraw() {
+  const keep = focused;
+  const caret = editingArea ? editingArea.selectionStart : null;
+  focused = null;
+  editingArea = null;
+  render();
+  if (keep && rows.has(keep)) edit(keep, caret);
+}
+
 function render() {
   outline.replaceChildren(...childrenOf("").map(([id]) => rowElement(id)));
   if (rows.size === 0) outline.append(el("button", { onclick: () => addRow("", null) }, "Start writing"));
@@ -171,7 +182,9 @@ function rowElement(id) {
   const kids = el("div", { class: "children" }, childrenOf(id).map(([k]) => rowElement(k)));
   const name = r.place.name ? el("span", { class: "name", title: "This row's name, for [[" + r.place.name + "]]" }, r.place.name) : null;
   const body = el("div", { class: "body", tabindex: "0", onclick: () => edit(id), onfocus: () => edit(id) });
-  const row = el("div", { class: "row", "data-id": id }, el("div", { class: "line" }, el("span", { class: "bullet" }, "•"), name, body), kids);
+  const bullet = el("button", { class: "bullet", type: "button", title: "Name this row, so [[name]] can use it",
+    onclick: () => nameRow(id) }, "•");
+  const row = el("div", { class: "row", "data-id": id }, el("div", { class: "line" }, bullet, name, body), kids);
   r.element = row;
   showRow(id);
   return row;
@@ -185,12 +198,13 @@ function showRow(id) {
   body.replaceChildren(...(content.trim() ? blocks(r.blocks || [], definitions(id)) : [el("span", { class: "empty" }, "Empty")]));
 }
 
-function edit(id) {
+function edit(id, caret = null) {
   if (focused === id) return;
   if (focused) stopEditing();
   const r = rows.get(id);
   focused = id;
   const area = el("textarea", { class: "editing", rows: "1", spellcheck: "true" });
+  editingArea = area;
   area.value = r.text.toString();
   const body = r.element.querySelector(":scope > .line > .body");
   body.replaceChildren(area);
@@ -202,18 +216,51 @@ function edit(id) {
     menu(area, id);
   });
   area.addEventListener("keydown", e => keys(e, id, area));
-  area.addEventListener("blur", () => setTimeout(() => { if (document.activeElement !== area) stopEditing(); }, 0));
+  // Only this text box stops editing: by the time this runs, a redraw may have replaced it.
+  area.addEventListener("blur", () => setTimeout(() => {
+    if (editingArea === area && document.activeElement !== area) stopEditing();
+  }, 0));
   area.addEventListener("select", () => presence(id, area.selectionStart));
   fit();
   area.focus();
+  const at = caret === null ? area.value.length : Math.min(caret, area.value.length);
+  area.setSelectionRange(at, at);
   presence(id, area.selectionStart);
 }
 
 function stopEditing() {
   const id = focused;
   focused = null;
+  editingArea = null;
   closeMenu();
   if (id && rows.has(id)) showRow(id);
+}
+
+// Name a row, so that `[[name]]` in its parent's text puts it there.
+function nameRow(id) {
+  const r = rows.get(id);
+  const line = r.element.querySelector(":scope > .line");
+  const input = el("input", { class: "naming", placeholder: "name", value: r.place.name || "", size: "12" });
+  const old = line.querySelector(":scope > .name");
+  if (old) old.remove();
+  line.querySelector(":scope > .bullet").after(input);
+  const done = save => {
+    if (!input.isConnected) return;
+    const name = input.value.trim();
+    input.remove();
+    if (save && name !== (r.place.name || "") && (name === "" || /^[A-Za-z0-9_-]+$/.test(name))) {
+      r.place = { ...r.place, name: name || null };
+      change({ move: r.place });
+    }
+    redraw();
+  };
+  input.addEventListener("keydown", e => {
+    if (e.key === "Enter") { e.preventDefault(); done(true); }
+    if (e.key === "Escape") done(false);
+  });
+  input.addEventListener("blur", () => done(true));
+  input.focus();
+  input.select();
 }
 
 function siblings(id) { return childrenOf(rows.get(id).place.parent).map(([k]) => k); }
@@ -235,10 +282,7 @@ function move(id, parent, rank) {
   const r = rows.get(id);
   r.place = { ...r.place, parent, rank };
   change({ move: r.place });
-  const keep = focused;
-  focused = null;
-  render();
-  if (keep) edit(keep);
+  redraw();
 }
 
 function keys(e, id, area) {
@@ -373,7 +417,7 @@ function apply(event) {
         } else r.text.apply(c.text.edits);
       }
     }
-    if (structure) { const keep = focused; focused = null; render(); if (keep && rows.has(keep)) edit(keep); }
+    if (structure) redraw();
   } else if (event.rendered) {
     const r = rows.get(event.rendered.row);
     if (r) { r.blocks = event.rendered.blocks; showRow(event.rendered.row); }

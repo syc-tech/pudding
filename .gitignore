@@ -1,3 +1,4 @@
 /.lake/
 .pudding/
 node_modules/
+core/PuddingCore/EditorAssets.lean

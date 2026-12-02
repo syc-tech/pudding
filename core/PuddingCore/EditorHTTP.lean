@@ -1,5 +1,6 @@
 import PuddingCore.Room
 import PuddingCore.AuthHTTP
+import PuddingCore.EditorAssets
 import Std.Sync.Mutex
 import Std.Sync.Notify
 
@@ -64,16 +65,15 @@ def saver (_root : System.FilePath) : IO Unit := do
 def frameBytes [Protobuf.ProtoMessage α] (msg : α) : ByteArray :=
   (Wire.frame msg).toOption.getD .empty
 
-/-- The editor's own files. -/
-def assets : List (String × String × String) := [
-  ("editor.js", "text/javascript", include_str "../editor/editor.js"),
-  ("text.js", "text/javascript", include_str "../editor/text.js"),
-  ("editor.css", "text/css", include_str "../editor/editor.css"),
-  ("protobuf.min.js", "text/javascript", include_str "../editor/vendor/protobuf.min.js"),
-  ("editor.proto", "text/plain; charset=utf-8", include_str "../protocol/editor.proto")]
+/-- The editor's own files, and their types. -/
+def assets : List (String × String × String) :=
+  let mime := fun (name : String) =>
+    if name.endsWith ".js" then "text/javascript" else if name.endsWith ".css" then "text/css"
+    else if name.endsWith ".html" then "text/html; charset=utf-8" else "text/plain; charset=utf-8"
+  EditorAssets.files.map fun (name, body) => ((name.splitOn "/").getLast!, mime name, body)
 
 def page (notebook : String) : String :=
-  (include_str "../editor/editor.html").replace "{{notebook}}" notebook
+  (((assets.find? (·.1 == "editor.html")).map (·.2.2)).getD "").replace "{{notebook}}" notebook
 
 /-- Browsers may only post from a page this server served. -/
 def sameOrigin (req : Request Body.Stream) : Bool :=
@@ -92,7 +92,7 @@ def endpoint (root : System.FilePath) : Endpoint := fun parts req => do
   match parts.toList with
   | ["_pudding", file] =>
     let some (_, mime, body) := assets.find? (·.1 == file) | return none
-    return some (← (Response.ok.header! "Content-Type" mime).text body)
+    return some (← (Response.ok.header! "Content-Type" mime).fromBytes body.toUTF8)
   | ["editor", notebook] =>
     unless validNotebook notebook do return some (← Response.notFound.text "No such notebook")
     return some (← Response.ok.html (page notebook))
@@ -136,7 +136,7 @@ def endpoint (root : System.FilePath) : Endpoint := fun parts req => do
       let blocks ← withRoom root notebook fun room => pure (room, Room.compose room row)
       let msg : Wire.Composed := { row, blocks := blocks.map (Wire.ofValue ∘ PuddingDB.encode) }
       let body := (Protobuf.encode msg).toOption.getD .empty
-      return some (← (Response.ok.header! "Content-Type" "application/x-protobuf").bytes body)
+      return some (← (Response.ok.header! "Content-Type" "application/x-protobuf").fromBytes body)
     | _, _ => return some (← (Response.withStatus .methodNotAllowed).text "Not allowed")
   | _ => return none
 

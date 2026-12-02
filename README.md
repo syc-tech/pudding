@@ -419,6 +419,31 @@ meanwhile, then writes the database's changes to disk. A file changed in both
 places is a conflict, and neither copy is overwritten. Hidden files, `dist`,
 `node_modules` and files that are not UTF-8 are left out.
 
+## Editing notebooks together
+
+`lake exe pudding` serves an outline editor at `/editor/NOTEBOOK` to signed-in
+users. Each row is Markdown with `$math$`, `[[name]]` for a named child row and
+` ```penrose ` diagrams. Enter adds a row, Tab and Shift+Tab indent and
+outdent, clicking a row's bullet names it, and typing `/` in an empty row
+lists the kinds of block, taken from the schema the server sends. **Compose**
+shows the first row with its named rows in place. Math is typeset with KaTeX
+and diagrams are drawn with Penrose, both loaded from jsDelivr.
+
+Several people can edit at once, even within one row. The browser streams
+events from `GET /api/editor/NOTEBOOK/events` and sends changes to
+`POST /api/editor/NOTEBOOK/submit`, as protocol buffers. The server holds each
+open notebook in a room, applies changes in the order it receives them, and
+saves changed rows together after a pause of a second, or at least every five
+seconds. Each row is a pointer `row/ID` in the scope `notes/NOTEBOOK`, whose
+layout keeps its exact Markdown. Readers can watch; editors can change.
+
+`core/editor/text.js` is the browser's copy of the character merging, and
+`lake exe roomTests` checks that it gives the same text as the Lean version.
+`node tests/editor_http.mjs .lake/build/bin/pudding` runs two browsers against
+a real server. To serve other machines, put an HTTPS proxy in front, and set
+`PUDDING_HOST=0.0.0.0` and `PUDDING_ORIGIN=https://your.host`; sign-in cookies
+are only sent over HTTPS.
+
 ## Register a site module
 
 A site composes trusted Lean plugins in its entry point. Each module declares

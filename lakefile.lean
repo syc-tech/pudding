@@ -34,9 +34,29 @@ extern_lib puddingfile pkg := do
 lean_lib PuddingDB where
   srcDir := "pudding-db"
 
+/-- The editor's files, written into `PuddingCore/EditorAssets.lean` as strings. The server serves them
+from there, and because that module's text changes whenever a file does, Lake rebuilds it. -/
+target editorAssets pkg : FilePath := do
+  let names : Array String := #["editor.js", "text.js", "editor.css", "editor.html", "vendor/protobuf.min.js"]
+  let dir : FilePath := pkg.dir / "core" / "editor"
+  let paths : Array FilePath := names.map fun (n : String) => dir.join (System.FilePath.mk n)
+  let inputs ← paths.mapM fun p => inputTextFile p
+  let proto ← inputTextFile (pkg.dir / "core" / "protocol" / "editor.proto")
+  let out := pkg.dir / "core" / "PuddingCore" / "EditorAssets.lean"
+  (Job.collectArray (inputs.push proto)).mapM fun _ => do
+    let mut text := "/-! Written by the lakefile from `core/editor` and `core/protocol/editor.proto`. Do not edit. -/\n\n" ++
+      "namespace Pudding.EditorAssets\n\ndef files : List (String × String) := [\n"
+    for (n, p) in names.zip paths do
+      text := text ++ s!"  ({n.quote}, {(← IO.FS.readFile p).quote}),\n"
+    text := text ++ s!"  (\"editor.proto\", {(← IO.FS.readFile (pkg.dir / "core" / "protocol" / "editor.proto")).quote})]\n\nend Pudding.EditorAssets\n"
+    let old ← if ← out.pathExists then IO.FS.readFile out else pure ""
+    unless old == text do IO.FS.writeFile out text
+    return out
+
 @[default_target]
 lean_lib PuddingCore where
   srcDir := "core"
+  extraDepTargets := #[`editorAssets]
 
 lean_exe dbTests where
   root := `DBTests
