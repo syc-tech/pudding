@@ -1,5 +1,6 @@
 import PuddingCore
 open Pudding Pudding.Outline
+open Pudding.Text (Edit)
 
 private def check (ok : Bool) (message : String) : IO Unit :=
   unless ok do throw (IO.userError message)
@@ -82,10 +83,51 @@ private def storing : IO Unit := do
   let blocks ← IO.ofExcept (db.query Block)
   check (blocks.contains (.diagram "" "" "Set A\n" "")) "queries find blocks nested in rows"
 
+/-- Several people type and delete at once, and see each other's edits late and out of order. Each edit
+does what its author saw, and everyone ends with the same text. -/
+private def typing : IO Unit := do
+  let sites := 4
+  let start := Text.ofString "Shared row"
+  let mut seen : Array (List Edit) := Array.replicate sites start
+  let mut pending : Array (Array Text.Edit) := Array.replicate sites #[]
+  let mut seed := 11
+  let next := fun (seed : Nat) => (seed * 1103515245 + 12345) % 2147483648
+  for step in [0:3000] do
+    seed := next seed
+    let site := seed % sites
+    seed := next seed
+    if seed % 3 == 0 && !pending[site]!.isEmpty then
+      -- A late edit arrives, not necessarily the oldest one.
+      seed := next seed
+      let i := seed % pending[site]!.size
+      seen := seen.modify site (· ++ [pending[site]![i]!])
+      pending := pending.modify site (·.eraseIdx! i)
+      continue
+    let before := Text.text seen[site]!
+    let size := before.length
+    seed := next seed
+    let index := seed % (size + 1)
+    let edits := if seed % 4 == 0 && size > 0 then Text.deleteAt seen[site]! index (1 + seed % 3)
+      else Text.typeAt seen[site]! (site + 1) index (toString (step % 10))
+    let after := Text.text (seen[site]! ++ edits)
+    let expected := if seed % 4 == 0 && size > 0 then
+        String.ofList (before.toList.take index ++ before.toList.drop (index + 1 + seed % 3))
+      else String.ofList (before.toList.take index ++ (toString (step % 10)).toList ++ before.toList.drop index)
+    check (after == expected) s!"an edit does what its author saw: {before} -> {after}, not {expected}"
+    seen := seen.modify site (· ++ edits)
+    for other in [0:sites] do
+      if other != site then pending := pending.modify other (· ++ edits.toArray)
+  for site in [0:sites] do
+    seen := seen.modify site (· ++ pending[site]!.toList)
+  let final := Text.text seen[0]!
+  check (seen.all (Text.text · == final)) "everyone ends with the same text"
+  check (final.length > 100) s!"the text grew: {final}"
+
 def main : IO Unit := do
   parsing
   roundTrip
   composing
   ranks
   storing
+  typing
   IO.println "outline tests passed"

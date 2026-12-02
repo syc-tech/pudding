@@ -6,6 +6,7 @@ import PuddingCore.Api
 import PuddingCore.UI
 import PuddingCore.Markdown
 import PuddingCore.Outline
+import PuddingCore.Text
 import PuddingCore.Templates
 
 namespace Pudding

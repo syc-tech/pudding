@@ -158,6 +158,7 @@ Lean proves these facts, using only its standard axioms:
 | `Tree.Holds.hash`, `Tree.rootHash_perm` | A tree's hash depends only on its contents, not on their order or on earlier changes. |
 | `Tree.reads_find?`, `Tree.reads_entries` | Finding a key and listing a tree always succeed. They give the right entries. |
 | `Record.decode_encode` | Decoding an encoded record gives it back exactly, whatever bytes are around it. |
+| `Text.text_eq` | People editing one row at once see the same text once they have the same edits, whatever order the edits arrived in. |
 | `Rank.between_some`, `Rank.between_none` | A new row's position always fits strictly between its neighbours, and leaves room before it. |
 | `Record.decode_part` | Decoding only the start of a record either fails, so the log reads more, or gives the right record. |
 | `Repo.commit_exact` | If a commit succeeds, its state is exactly the old one with the requested changes (`State.after`), and every change was allowed (`State.Allows`). Reading the commit gives exactly its details. The version it started from still means the same. All of this holds whatever is stored later. |
