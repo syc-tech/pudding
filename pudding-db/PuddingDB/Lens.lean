@@ -65,36 +65,60 @@ end Lens
 
 /-- A file format: every text parses into a tree and a layout, and printing them gives the text back.
 The layout holds what the tree does not, such as spacing, comments and the choice between equivalent
-spellings. Printing a tree with any layout gives a text that parses back to that tree. -/
+spellings. Printing can refuse a tree it cannot write, but what it prints always parses back to it. -/
 structure Format (V L : Type) where
   parse : String → V × L
-  print : V → L → String
+  print : V → L → Option String
   /-- A layout for a tree that has none yet. -/
   fresh : V → L
-  print_parse : ∀ s, print (parse s).1 (parse s).2 = s
-  parse_print : ∀ v l, (parse (print v l)).1 = v
+  print_parse : ∀ s, print (parse s).1 (parse s).2 = some s
+  parse_print : ∀ v l s, print v l = some s → (parse s).1 = v
 
 /-- A format is a lens from text to trees. A changed tree is printed with the old layout. -/
 def Format.lens (f : Format V L) : Lens String V where
   get s := some (f.parse s).1
-  put v s := some (f.print v (f.parse s).2)
-  create v := some (f.print v (f.fresh v))
+  put v s := f.print v (f.parse s).2
+  create v := f.print v (f.fresh v)
   get_put s v h := by
-    simp only [Option.some.injEq] at h ⊢
+    simp only [Option.some.injEq] at h
     rw [← h, f.print_parse]
-  put_get s s' v h := by
-    simp only [Option.some.injEq] at h ⊢
-    rw [← h, f.parse_print]
-  create_get v s h := by
-    simp only [Option.some.injEq] at h ⊢
-    rw [← h, f.parse_print]
+  put_get s s' v h := by rw [f.parse_print v _ s' h]
+  create_get v s h := by rw [f.parse_print v _ s h]
 
 /-- Plain text: the whole file is the tree, and there is no layout. Any file can use it. -/
 def Format.text : Format String Unit where
   parse s := (s, ())
-  print s _ := s
+  print s _ := some s
   fresh _ := ()
   print_parse _ := rfl
-  parse_print _ _ := rfl
+  parse_print _ _ _ h := by simpa using h.symm
+
+/-- Make a lawful format from any parser and printer, by checking both directions. A text that the
+parser cannot reproduce exactly is kept whole as `raw`, and a tree that would not print back exactly is
+refused. So the laws hold whatever the parser does, and tests show how rarely the checks are needed. -/
+def Format.checked [DecidableEq V] (parse : String → V × L) (print : V → L → Option String)
+    (fresh : V → L) (raw : String → V) (unraw : V → Option String) (unraw_raw : ∀ s, unraw (raw s) = some s) :
+    Format V (Option L) :=
+  let parse' : String → V × Option L := fun s =>
+    if print (parse s).1 (parse s).2 = some s then ((parse s).1, some (parse s).2) else (raw s, none)
+  let candidate : V → Option L → Option String := fun v l =>
+    match l with | some l => print v l | none => unraw v
+  { parse := parse'
+    print := fun v l => (candidate v l).bind fun t => if (parse' t).1 = v then some t else none
+    fresh := fun v => some (fresh v)
+    print_parse := by
+      intro s
+      by_cases ok : print (parse s).1 (parse s).2 = some s
+      · simp [parse', candidate, ok]
+      · simp [parse', candidate, ok, unraw_raw]
+    parse_print := by
+      intro v l s h
+      cases hc : candidate v l with
+      | none => simp [hc] at h
+      | some t =>
+        simp only [hc, Option.bind_some] at h
+        split at h
+        · simp only [Option.some.injEq] at h; subst h; assumption
+        · simp at h }
 
 end PuddingDB

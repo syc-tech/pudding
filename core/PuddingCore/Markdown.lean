@@ -8,7 +8,7 @@ private def hexValue (s : String) : Nat :=
     (if c.isDigit then c.toNat - '0'.toNat else c.toLower.toNat - 'a'.toNat + 10)
 
 /-- Decode one entity token. MD4C's HTML renderer supplies the named entity table. -/
-private def decodeEntity (s : String) : String :=
+def decodeEntity (s : String) : String :=
   let body := ((s.drop 1).dropEnd 1).toString
   if body.startsWith "#" then
     let digits := (body.drop 1).toString
@@ -194,6 +194,7 @@ private partial def writeBlock : Block → String
   | .define (.domain s) => fence "penrose-domain" s
   | .define (.style s) => fence "penrose-style" s
   | .hole name => "[[" ++ name ++ "]]"
+  | .raw source => source
 where
   fence (info s : String) :=
     let mark := delimiter s '`' 3

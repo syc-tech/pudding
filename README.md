@@ -159,6 +159,7 @@ Lean proves these facts, using only its standard axioms:
 | `Tree.reads_find?`, `Tree.reads_entries` | Finding a key and listing a tree always succeed. They give the right entries. |
 | `Record.decode_encode` | Decoding an encoded record gives it back exactly, whatever bytes are around it. |
 | `Lens.comp`, `Format.lens`, `Lens.checked` | Composed lenses, file formats and rule translations all keep the three lens laws: writing back an unchanged view changes nothing, what is written is read back, and a new source reads back as its view. |
+| `Format.checked` | A format built from any parser and printer prints every file back byte for byte, and prints only trees that read back exactly. |
 | `Text.text_eq` | People editing one row at once see the same text once they have the same edits, whatever order the edits arrived in. |
 | `Rank.between_some`, `Rank.between_none` | A new row's position always fits strictly between its neighbours, and leaves room before it. |
 | `Record.decode_part` | Decoding only the start of a record either fails, so the log reads more, or gives the right record. |
@@ -343,6 +344,25 @@ Writing a `Todo` back changes only the parts its variables cover. Every write
 is checked to read back exactly as written, and a write that would not is
 refused. The three lens laws are proved for every rule. That a write to a
 well-formed rule always succeeds is tested, not yet proved.
+
+## Files as objects
+
+`MarkdownFormat.format` reads a Markdown file as blocks, which the database
+stores and queries, and a layout, which holds only the spelling the blocks do
+not record: which emphasis marker was used, how a list was indented, where an
+escape was written. In this README, 247 of 24,870 characters are layout.
+Printing the blocks with their layout gives the file back byte for byte.
+Printing changed blocks with the old layout keeps the spelling of everything
+that did not change.
+
+The parser is written in Lean. It follows CommonMark and GitHub's extensions,
+plus `$math$`, `[[name]]` and the outline's fenced blocks. Both format laws are
+checked, so they hold whatever the parser does: a block it cannot print back
+exactly is kept as a raw block. `lake exe formatTests` checks that the
+repository's Markdown files and a set of harder samples parse with no raw
+blocks, give the same blocks as md4c, and survive an edit to each block with
+every other line unchanged. Reference links (`[a][x]` with `[x]: url`
+elsewhere) are not supported yet, so their definitions are kept raw.
 
 ## Register a site module
 

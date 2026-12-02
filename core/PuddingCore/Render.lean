@@ -99,6 +99,7 @@ private partial def blockHtml : Block → String
     "<figure class=\"penrose\"" ++ attr "data-domain" domain ++ attr "data-style" style ++
       attr "data-variation" variation ++ ">" ++ tag "pre" (esc substance) ++ "</figure>"
   | .define _ => ""
+  | .raw source => tag "pre" (esc source)
   | .hole name => "<p class=\"missing\">" ++ esc ("[[" ++ name ++ "]]") ++ "</p>"
 
 instance : ToHtml Block := ⟨blockHtml⟩

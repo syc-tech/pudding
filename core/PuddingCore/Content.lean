@@ -44,6 +44,8 @@ inductive Block where
   | define (definition : Def)
   /-- A paragraph that holds only `[[name]]`. Composing an outline puts the child's blocks here. -/
   | hole (name : String)
+  /-- Markdown that the parser keeps exactly as written, because it does not understand it. -/
+  | raw (source : String)
   deriving Inhabited, BEq, Lean.ToJson, Lean.FromJson, PuddingDB.Encode, PuddingDB.Decode
 
 structure Page where
