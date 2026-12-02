@@ -317,6 +317,14 @@ the other children after the row, in order. A row cannot contain itself, and a
 name with no child stays visible as `[[name]]`. Pages imported from Markdown
 files do not use these extensions, so a dollar sign there is still text.
 
+The editor talks to the server with protocol buffers. `core/protocol/editor.proto`
+is the contract, and `PuddingCore.Wire` declares the same messages for Lean.
+Content travels as database values, and the browser receives each type's
+structure, so a new kind of block does not change the protocol. The server
+decodes everything it receives with the Lean type. `lake exe wireTests` checks
+that protobuf.js reads the server's messages as the contract says. It needs
+Node and `npm install` in `tests/wire`.
+
 ## Register a site module
 
 A site composes trusted Lean plugins in its entry point. Each module declares

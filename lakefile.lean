@@ -17,6 +17,9 @@ require jose from git
 require «lean-libcrypto» from git
   "https://github.com/paulbutcher/lean-libcrypto" @ "150cad7ae2e0f9ea0241b4320b0fb6ad5e76716b"
 
+require protobuf from git
+  "https://github.com/Lean-zh/protobuf" @ "406da521c0ebb47207be28e3d9ef738de95a4dd3"
+
 /-- The database's only C code: a file handle that can read and write at any position. -/
 target file.o pkg : FilePath := do
   let source ← inputTextFile <| pkg.dir / "pudding-db" / "native" / "file.c"
@@ -49,6 +52,10 @@ lean_exe storeTests where
 
 lean_exe outlineTests where
   root := `OutlineTests
+  srcDir := "tests"
+
+lean_exe wireTests where
+  root := `WireTests
   srcDir := "tests"
 
 lean_exe pudding where

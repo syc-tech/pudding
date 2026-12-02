@@ -1,0 +1,151 @@
+// The editor's protocol between the browser and the server. `core/PuddingCore/Wire.lean` declares the
+// same messages for Lean, and `tests/wire_check.mjs` checks that both sides agree.
+//
+// Content is sent as database values, so new kinds of blocks never change this file. The browser
+// learns their structure from `Schema`.
+syntax = "proto3";
+package pudding.editor;
+
+// A database value: text, a whole number in decimal, a sequence, or a constructor with named arguments.
+message Value {
+  oneof kind {
+    string str = 1;
+    string int = 2;
+    Items seq = 3;
+    Ctor ctor = 4;
+  }
+}
+message Items { repeated Value items = 1; }
+message Ctor {
+  string name = 1;
+  repeated Field args = 2;
+}
+message Field {
+  string name = 1;
+  Value value = 2;
+}
+
+// A type's structure, as the database matches it. Shape 0 is the type itself.
+message Schema {
+  repeated Shape shapes = 1;
+  bool refined = 2;
+}
+message Shape {
+  oneof kind {
+    Empty any = 1;
+    Empty str = 2;
+    Empty int = 3;
+    Empty nat = 4;
+    uint32 seq = 5;
+    Sum sum = 6;
+  }
+}
+message Empty {}
+message Sum { repeated CtorShape ctors = 1; }
+message CtorShape {
+  string name = 1;
+  repeated FieldShape fields = 2;
+}
+message FieldShape {
+  string name = 1;
+  uint32 shape = 2;
+}
+
+// A character's id. Each editor counts its own edits, and starts above every count it has seen.
+message CharId {
+  uint64 clock = 1;
+  uint64 site = 2;
+}
+// Typed text. Character i has clock `id.clock + i`, and follows character i - 1. The first follows
+// `after`, or starts the row when `after` is not set.
+message Insert {
+  CharId id = 1;
+  CharId after = 2;
+  string text = 3;
+}
+message TextEdit {
+  oneof kind {
+    Insert insert = 1;
+    CharId delete = 2;
+  }
+}
+
+// Where a row is. An unset name means the row has no name.
+message Place {
+  string id = 1;
+  string parent = 2;
+  repeated uint64 rank = 3;
+  optional string name = 4;
+}
+message RowText {
+  string row = 1;
+  repeated TextEdit edits = 2;
+}
+message Change {
+  oneof kind {
+    Place add = 1;
+    Place move = 2;
+    string remove = 3;
+    RowText text = 4;
+  }
+}
+
+// Where someone is working.
+message Presence {
+  uint64 site = 1;
+  string user = 2;
+  string row = 3;
+  uint32 cursor = 4;
+}
+
+// Browser to server: some changes, numbered by the browser.
+message Submit {
+  uint64 site = 1;
+  uint64 seq = 2;
+  repeated Change changes = 3;
+  Presence presence = 4;
+}
+
+// Server to browser, as one long response of messages, each after its length as a varint.
+message RowState {
+  Place place = 1;
+  repeated TextEdit text = 2;
+  repeated Value blocks = 3;
+}
+message Welcome {
+  uint64 site = 1;
+  string version = 2;
+  repeated RowState rows = 3;
+  Schema blocks = 4;
+}
+message Applied {
+  uint64 site = 1;
+  uint64 seq = 2;
+  repeated Change changes = 3;
+}
+message Rendered {
+  string row = 1;
+  repeated Value blocks = 2;
+  string error = 3;
+}
+message Saved { string version = 1; }
+message Problem {
+  uint64 seq = 1;
+  string reason = 2;
+}
+message Event {
+  oneof kind {
+    Welcome welcome = 1;
+    Applied applied = 2;
+    Rendered rendered = 3;
+    Saved saved = 4;
+    Presence presence = 5;
+    Problem problem = 6;
+  }
+}
+
+// A row composed with everything below it.
+message Composed {
+  string row = 1;
+  repeated Value blocks = 2;
+}

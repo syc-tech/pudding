@@ -1,0 +1,8 @@
+{
+  "name": "pudding-wire-check",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "protobufjs": "7.4.0"
+  }
+}
