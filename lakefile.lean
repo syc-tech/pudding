@@ -79,6 +79,10 @@ lean_exe «pudding-lean» where
   srcDir := "core"
   supportInterpreter := true
 
+lean_exe latexTests where
+  root := `LatexTests
+  srcDir := "tests"
+
 lean_exe pudding where
   root := `PuddingMain
   srcDir := "core"

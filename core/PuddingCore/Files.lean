@@ -1,6 +1,7 @@
 import PuddingCore.MarkdownFormat
 import PuddingCore.YamlFormat
 import PuddingCore.LeanFormat
+import PuddingCore.LatexFormat
 import PuddingDB.History
 
 /-! Files kept in the database, like a Git repository with a working copy. Each file is a pointer in the
@@ -33,6 +34,7 @@ def Kind.ofFormat [Encode L] [Decode L] (name : String) (f : Format Value L) : K
 
 def markdown : Kind := .ofFormat "markdown" MarkdownFormat.format
 def yaml : Kind := .ofFormat "yaml" YamlFormat.format
+def latex : Kind := .ofFormat "latex" LatexFormat.format
 
 /-- Any other text file is one string. -/
 def text : Kind where
@@ -60,6 +62,7 @@ def kindOf (path : String) : Kind :=
   if path.endsWith ".md" || path.endsWith ".md.tpl" || path.endsWith ".markdown" then markdown
   else if path.endsWith ".yml" || path.endsWith ".yaml" then yaml
   else if path.endsWith ".lean" then lean
+  else if path.endsWith ".tex" then latex
   else text
 
 /-- Names that are never part of the working copy. -/

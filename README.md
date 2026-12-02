@@ -399,9 +399,19 @@ trees (the other two belong to the `docs` project), taking about 0.9 seconds
 each, and renaming a name was written back in 72 of them. `lake exe leanTests
 [FILES]` runs this check.
 
+`LatexFormat` reads LaTeX the way TeX does: text where a run of spaces is one
+space and `\%` is the character, `Latex.par` for a blank line, commands with
+the `[…]` and `{…}` arguments that follow them, `\begin…\end` environments,
+math and groups. Comments, the spaces TeX skips after a command word, line
+wrapping and the choice of math delimiters are layout, and `verbatim`-like
+bodies are kept as text. Three LaTeX files found on this machine are read
+fully, and every edit to their text printed back exactly and changed at most
+one line. An edit that TeX could not express, such as two spaces in a row, is
+refused. `lake exe latexTests [FILES]` runs these checks.
+
 `lake exe pudding files sync [DIR]` keeps a directory and the database in
 step, like a Git working copy. Each text file is a pointer in the `files`
-scope, named by its path: Markdown, YAML and Lean files are stored as their
+scope, named by its path: Markdown, YAML, Lean and LaTeX files are stored as their
 trees with their layout, and other text files as one string. A file that
 prints the same as its stored version is not parsed again. A sync commits the files changed
 on disk since the last sync, merged with changes made in the database
