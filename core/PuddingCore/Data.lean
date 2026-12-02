@@ -45,10 +45,21 @@ def chart? (body : String) : Option Block := do
 def chartBody (kind dataset x y title : String) : String :=
   s!"type: {kind}\ndata: {dataset}\nx: {x}\ny: {y}\n" ++ (if title.isEmpty then "" else s!"title: {title}\n")
 
-/-- A fence's block, if it is a dataset or a chart. -/
+/-- An include is one `https://` URL on a line of its own. -/
+def include? (body : String) : Option Block :=
+  match (body.splitOn "\n").filter (!·.trimAscii.isEmpty) with
+  | [line] =>
+    let url := line.trimAscii.toString
+    if url.startsWith "https://" && !url.any (fun c => c == ' ' || c.toNat < 32) then some (.include url) else none
+  | _ => none
+
+def includeBody (url : String) : String := url ++ "\n"
+
+/-- A fence's block, if it is a dataset, a chart or an include. -/
 def fenced (info body : String) : Option Block :=
   if info.startsWith "dataset" then dataset? info body
   else if info == "chart" then chart? body
+  else if info == "include" then include? body
   else none
 
 end Pudding.Data

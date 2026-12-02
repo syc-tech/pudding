@@ -50,6 +50,9 @@ inductive Block where
   | dataset (name : String) (columns : Array String) (rows : Array (Array String))
   /-- A chart of a dataset in the same notebook: `bar`, `line` or `scatter`, from column `x` to column `y`. -/
   | chart (kind dataset x y title : String)
+  /-- Markdown from another site, such as a post on GitHub, written as a URL in an ```` ```include ```` block.
+  The notebook keeps a copy, fetched by the server, and composing puts that copy here. -/
+  | include (url : String)
   deriving Inhabited, BEq, Lean.ToJson, Lean.FromJson, PuddingDB.Encode, PuddingDB.Decode
 
 structure Page where

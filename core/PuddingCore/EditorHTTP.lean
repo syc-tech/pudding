@@ -64,6 +64,19 @@ def saver (_root : System.FilePath) : IO Unit := do
       return any
     if saved then (← roomsChanged).notify
 
+/-- Fetch the files a notebook includes that have no copy yet, one at a time, outside the room's lock. -/
+def fetchMissing (root : System.FilePath) (notebook : String) : IO Unit := do
+  let urls ← withRoom root notebook fun room =>
+    let urls := room.missing
+    pure ({ room with fetching := urls.foldl (·.insert ·) room.fetching }, urls)
+  for url in urls do
+    let result ← Include.fetch url
+    withRoom root notebook fun room => pure (Room.fetched room url result, ())
+    (← roomsChanged).notify
+
+def fetchInBackground (root : System.FilePath) (notebook : String) : IO Unit := do
+  discard <| IO.asTask (prio := .dedicated) (fetchMissing root notebook)
+
 def frameBytes [Protobuf.ProtoMessage α] (msg : α) : ByteArray :=
   (Wire.frame msg).toOption.getD .empty
 
@@ -112,6 +125,7 @@ def notebookApi (root : System.FilePath) (req : Request Body.Stream) (notebook a
       (← openRooms).atomically (modify fun st => { st with owners := st.owners.insert (notebook, site) p.user.id })
       -- People may have left the notebook's group since it was last open.
       withRoom root notebook fun room => do pure (← Room.dropLeavers root room, ())
+      fetchInBackground root notebook
       -- Pages may have been taken down elsewhere, such as from the account page.
       let live := (← Room.publicPages root).map (·.path)
       withRoom root notebook fun room =>
@@ -144,6 +158,7 @@ def notebookApi (root : System.FilePath) (req : Request Body.Stream) (notebook a
       let now ← nowMs
       withRoom root notebook fun room => pure (Room.submit room now s (p.user.id, p.user.login), ())
       (← roomsChanged).notify
+      fetchInBackground root notebook
       return some (← (Response.withStatus .noContent).text "")
     | "share", .post =>
       -- Propose sharing publicly, approve or decline. It happens only when every member agrees.
@@ -164,6 +179,35 @@ def notebookApi (root : System.FilePath) (req : Request Body.Stream) (notebook a
       match problem with
       | some e => return some (← (Response.withStatus .conflict).text e)
       | none => return some (← (Response.withStatus .noContent).text "")
+    | "sources", .get =>
+      -- Each file the notebook includes: its title and when it was fetched, or why it could not be.
+      let list ← withRoom root notebook fun room => pure (room, room.includes.map fun url =>
+        match room.sources.get? url, room.failed.get? url with
+        | some src, _ => Json.mkObj [("url", url), ("title", src.title), ("fetched", src.fetched), ("blocks", src.blocks.size)]
+        | none, some e => Json.mkObj [("url", url), ("error", e)]
+        | none, none => Json.mkObj [("url", url), ("loading", true)])
+      return some (← (Response.ok.header! "Cache-Control" "no-store").json (Json.arr list).compress)
+    | "source", .get =>
+      -- The fetched copy of one included file, as blocks.
+      let some url := req.line.uri.query.get "url" | return some (← Response.badRequest.text "Which file?")
+      let some src ← withRoom root notebook fun room => pure (room, room.sources.get? url)
+        | return some (← Response.notFound.text "Not fetched")
+      let msg : Wire.Composed := { row := url, blocks := src.blocks.map (Wire.ofValue ∘ PuddingDB.encode) }
+      return some (← (Response.ok.header! "Content-Type" "application/x-protobuf").fromBytes ((Protobuf.encode msg).toOption.getD .empty))
+    | "refresh", .post =>
+      -- Fetch an included file again. If it changed, approvals to share start over.
+      unless p.canEdit do return some (← Response.forbidden.text "Editor access required")
+      unless sameOrigin req || (header? req (.ofString! "authorization")).isSome do
+        return some (← Response.forbidden.text "Invalid request origin")
+      let some url := req.line.uri.query.get "url" | return some (← Response.badRequest.text "Which file?")
+      let included ← withRoom root notebook fun room => pure (room, room.includes.contains url)
+      unless included do return some (← Response.notFound.text "This notebook does not include that file")
+      let result ← Include.fetch url
+      withRoom root notebook fun room => pure (Room.fetched room url result, ())
+      (← roomsChanged).notify
+      match result with
+      | .ok _ => return some (← (Response.withStatus .noContent).text "")
+      | .error e => return some (← (Response.withStatus .badGateway).text e)
     | "compose", .get =>
       let some row := req.line.uri.query.get "row" | return some (← Response.badRequest.text "Which row?")
       let blocks ← withRoom root notebook fun room => pure (room, Room.compose room row)

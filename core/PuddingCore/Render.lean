@@ -111,6 +111,8 @@ private partial def blockHtml : Block → String
   | .chart kind dataset x y title =>
     "<figure class=\"chart\"" ++ attr "data-kind" kind ++ attr "data-dataset" dataset ++ attr "data-x" x ++ attr "data-y" y ++
       attr "data-title" title ++ ">" ++ tag "figcaption" (esc (if title.isEmpty then y ++ " by " ++ x else title)) ++ "</figure>"
+  -- Composing puts the fetched copy in place of an include, so this is only a link to where it is.
+  | .include url => "<p class=\"missing\"><a" ++ attr "href" url ++ ">" ++ esc url ++ "</a></p>"
   | .hole name => "<p class=\"missing\">" ++ esc ("[[" ++ name ++ "]]") ++ "</p>"
 
 instance : ToHtml Block := ⟨blockHtml⟩

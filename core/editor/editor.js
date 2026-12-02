@@ -148,6 +148,7 @@ const blockRenderers = {
   "Pudding.Block.raw": v => el("pre", { class: "raw" }, str(arg(v, "source"))),
   "Pudding.Block.dataset": v => datasetTable(str(arg(v, "name")), items(arg(v, "columns")).map(str),
     items(arg(v, "rows")).map(r => items(r).map(str))),
+  "Pudding.Block.include": (v, env) => includeCard(str(arg(v, "url")), env),
   "Pudding.Block.chart": v => chartFigure(str(arg(v, "kind")), str(arg(v, "dataset")), str(arg(v, "x")),
     str(arg(v, "y")), str(arg(v, "title"))),
 };
@@ -159,6 +160,38 @@ function datasetTable(name, columns, data) {
     el("div", { class: "scroll" }, el("table", {},
       el("thead", {}, el("tr", {}, columns.map(c => el("th", {}, c)))),
       el("tbody", {}, data.map(r => el("tr", {}, r.map(c => el("td", {}, c))))))));
+}
+
+// A file from another site: where it is from, whether the server has a copy, and the copy itself, folded.
+function includeCard(url, env) {
+  const status = el("span", { class: "status" }, "Fetching…");
+  const body = el("div", { class: "included" });
+  const refresh = el("button", { type: "button", class: "link", onclick: async e => {
+    e.stopPropagation();
+    status.textContent = "Fetching…";
+    const r = await fetch(api + "/refresh?url=" + encodeURIComponent(url), withAuth({ method: "POST" }));
+    if (!r.ok) status.textContent = await r.text();
+  } }, "Refresh");
+  const card = el("details", { class: "include" },
+    // Opening the card shows the copy; it does not start editing the row.
+    el("summary", { onclick: e => e.stopPropagation() }, el("strong", {}, "Included "), el("a", { href: url, target: "_blank", rel: "noopener",
+      onclick: e => e.stopPropagation() }, url.replace(/^https:\/\//, "")), " · ", status, " ", refresh),
+    body);
+  card.addEventListener("toggle", async () => {
+    if (!card.open || body.childElementCount) return;
+    const r = await fetch(api + "/source?url=" + encodeURIComponent(url), withAuth());
+    if (!r.ok) return;
+    const msg = ComposedMessage.toObject(ComposedMessage.decode(new Uint8Array(await r.arrayBuffer())), { arrays: true });
+    body.replaceChildren(...blocks(msg.blocks, env));
+  });
+  fetch(api + "/sources", withAuth()).then(r => r.ok ? r.json() : []).then(list => {
+    const s = list.find(x => x.url === url);
+    if (!s) return;
+    status.textContent = s.error ? s.error : s.loading ? "Fetching…"
+      : `${s.title ? "“" + s.title + "”, " : ""}fetched ${new Date(s.fetched * 1000).toLocaleString()}`;
+    status.classList.toggle("problem", !!s.error);
+  });
+  return card;
 }
 
 // Find a dataset by name anywhere in the notebook.
@@ -554,6 +587,7 @@ const starters = {
   hole: "[[name]]", raw: "",
   dataset: "```dataset name=data\nlabel,value\na,1\nb,2\n```",
   chart: "```chart\ntype: bar\ndata: data\nx: label\ny: value\n```",
+  include: "```include\nhttps://github.com/OWNER/REPO/blob/main/post.md\n```",
 };
 
 function blockKinds() {

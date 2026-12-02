@@ -103,6 +103,13 @@ details.dataset .scroll { overflow: auto; max-height: 20rem; }
 details.dataset table { width: 100%; }
 details.dataset th { position: sticky; top: 0; background: var(--tint); text-align: left; }
 details.dataset td, details.dataset th { border: 0; border-bottom: 1px solid var(--line); padding: .25rem .7rem; }
+details.include { margin: .3rem 0; border: 1px solid var(--line); border-radius: 8px; font: 14px/1.45 system-ui, sans-serif; }
+details.include > summary { cursor: pointer; padding: .4rem .7rem; color: var(--muted); }
+details.include > summary strong { color: var(--text); font-weight: 600; }
+details.include .status.problem { color: var(--bad); }
+details.include button.link { border: 0; background: none; color: var(--accent); cursor: pointer; font: inherit; padding: 0; }
+details.include[open] > summary { border-bottom: 1px solid var(--line); }
+details.include .included { padding: .2rem 1rem .6rem; font: 16px/1.6 Georgia, serif; }
 figure.chart { margin: .5rem 0; color: var(--text); }
 figure.chart svg { width: 100%; height: auto; max-width: 36rem; }
 figure.chart figcaption { font: 13px system-ui, sans-serif; color: var(--muted); }

@@ -178,6 +178,19 @@ r = await fetch(base + "/api/auth/me", { headers: { ...fresh, Origin: "https://a
 if (r.headers.get("access-control-allow-origin") !== "https://app.example") fail("cors");
 r = await fetch(base + "/api/auth/me", { headers: { ...fresh, Origin: "https://evil.example" } });
 if (r.headers.get("access-control-allow-origin")) fail("cors for another origin");
+// Only allowed sites are included from, and the reason shows in the notebook.
+{
+  const writer = await browser("bo");
+  writer.rows.set("inc", new Text());
+  const edits = writer.rows.get("inc").typeAt(writer.site, 0, "```include\nhttps://example.org/post.md\n```\n");
+  r = await submit(writer, [{ add: { id: "inc", parent: "", rank: between([9], null) } }, { text: { row: "inc", edits } }]);
+  if (r.status !== 204) fail(`include: ${r.status}`);
+  await sleep(500);
+  const list = await (await fetch(base + "/api/editor/ideas/sources", { headers: writer.auth })).json();
+  const entry = list.find(x => x.url === "https://example.org/post.md");
+  if (!entry || !/not a site this server includes from/.test(entry.error || "")) fail(`sources: ${JSON.stringify(list)}`);
+  writer.cancel();
+}
 // A notebook in Ada's namespace is Ada's alone: Bo cannot open it, or even tell it exists.
 const adaAuth = { Authorization: "Bearer " + await token("ada") };
 const boAuth = { Authorization: "Bearer " + await token("bo") };
@@ -193,5 +206,5 @@ if ((await (await fetch(base + "/editor", { headers: boAuth })).text()).includes
 later.cancel();
 cleanup();
 console.log("editor over HTTP: two browsers converged, edits saved, a restart kept them, access was checked, " +
-  "a page was published with local math and taken down, tokens refresh, and CORS allows only the listed origin; a namespaced notebook is private");
+  "a page was published with local math and taken down, tokens refresh, and CORS allows only the listed origin; a namespaced notebook is private, includes only from allowed sites");
 process.exit(0);

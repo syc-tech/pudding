@@ -223,6 +223,33 @@ def main : IO Unit := IO.FS.withTempDir fun root => do
   check ((← Room.publicPages root).any (·.path == "club/plans.html")) "/club/plans is public"
   club ← Room.save club "editor"
   check ((← Room.load root "club/plans").rows.contains "a") "a group notebook is saved in its own scope"
+  -- Including a post from GitHub: the address, front matter, links, and the copy the notebook keeps.
+  check (Include.rawUrl "https://github.com/ada/blog/blob/main/posts/hi.md" == "https://raw.githubusercontent.com/ada/blog/main/posts/hi.md") "raw address"
+  check (Include.hostOf "https://user@evil.example/x" == none && Include.hostOf "http://raw.githubusercontent.com/x" == none) "only plain https hosts"
+  check (Include.frontMatter "---\ntitle: \"Hello, world\"\ndate: 2026-01-01\n---\nBody\n" == ("Hello, world", "Body\n")) "front matter"
+  let raw := "https://raw.githubusercontent.com/ada/blog/main/posts/hi.md"
+  let .ok src := Include.read raw "---\ntitle: Hi\n---\nSee [next](next.md), $e^{i\\pi}$ and ![a](img/a.png).\n" 0 "u"
+    | throw (IO.userError "read")
+  let ok := match src.blocks with
+    | #[.heading 1 #[.text "Hi"], .paragraph xs] =>
+      xs.any (fun | .link "https://github.com/ada/blog/blob/main/posts/next.md" _ _ => true | _ => false) &&
+      xs.any (fun | .image "https://raw.githubusercontent.com/ada/blog/main/posts/img/a.png" _ _ => true | _ => false) &&
+      xs.any (fun | .math .. => true | _ => false)
+    | _ => false
+  check ok s!"the post's blocks: {repr (src.blocks.map PuddingDB.encode)}"
+  let mut post ← Room.load root "post"
+  post := Room.submit post 70 { site := 1, seq := 1, changes := #[{ kind := some (.add { id := "p", parent := "", rank := #[1] }) }] } adaU
+  post := Room.submit post 71 { site := 1, seq := 2, changes := #[{ kind := some (.text { row := "p", edits := Wire.ofEdits (Text.typeAt [] 1 0 "```include\nhttps://example.org/hi.md\n```\n") }) }] } adaU
+  check (post.missing == #["https://example.org/hi.md"]) s!"the include is waiting to be fetched: {post.missing}"
+  let (p1, _) ← Room.share root post adaU (.propose "ada" "hi" "")
+  check (p1.proposal.isSome && (← Room.publicPages root).all (·.path != "ada/hi.html")) "not shared before the file is fetched"
+  post := Room.fetched post "https://example.org/hi.md" (.ok { src with url := "https://example.org/hi.md" })
+  check (post.missing.isEmpty && (Room.compose post "p").size == 2) "composing puts the copy in place"
+  let (p2, problem) ← Room.share root post adaU (.propose "ada" "hi" "")
+  post := p2
+  check (problem.isNone && (← Room.publicPages root).any (fun pg => pg.path == "ada/hi.html" && pg.title == "Hi")) s!"shared with the post's title: {problem}"
+  post ← Room.save post "editor"
+  check ((← Room.load root "post").sources.contains "https://example.org/hi.md") "the copy is saved with the notebook"
   -- Removing a row removes the rows below it.
   room := Room.submit room 50 { site := 1, seq := 11, changes := #[{ kind := some (.remove "intro") }] }
   check room.rows.isEmpty "removed with its children"

@@ -78,7 +78,7 @@ private def fenced (info body : String) : Option Block :=
   | some "latex-macros" => some (.define (.macros body))
   | some "penrose-domain" => some (.define (.domain body))
   | some "penrose-style" => some (.define (.style body))
-  | some "dataset" | some "chart" => Data.fenced info body
+  | some "dataset" | some "chart" | some "include" => Data.fenced info body
   | _ => none
 
 private partial def readBlock (outline : Bool) : MD4Lean.Block → Except String Block
@@ -114,6 +114,13 @@ def importPage (path source : String) (fallbackTitle : String) : Except String P
   let page : Page := ⟨route.toString, title.getD fallbackTitle, blocks⟩
   discard page.checkedPath
   return page
+
+/-- Parse a post from another site: GitHub Markdown with `$math$`, but no `[[name]]`, since a post is not
+part of an outline. -/
+def parsePost (source : String) : Except String (Array Block) := do
+  let flags := MD4Lean.MD_DIALECT_GITHUB ||| MD4Lean.MD_FLAG_NOHTML ||| MD4Lean.MD_FLAG_LATEXMATHSPANS
+  let some doc := MD4Lean.parse source flags | throw "cannot parse this Markdown"
+  doc.blocks.mapM (readBlock true)
 
 /-- Parse one outline row. Rows also allow `$math$`, `[[name]]` for a nested row, and fenced
 `penrose`, `latex-macros`, `penrose-domain` and `penrose-style` blocks. -/
@@ -197,6 +204,7 @@ private partial def writeBlock : Block → String
   | .define (.style s) => fence "penrose-style" s
   | .dataset name columns rows => fence ("dataset name=" ++ name) (Data.datasetBody columns rows)
   | .chart kind dataset x y title => fence "chart" (Data.chartBody kind dataset x y title)
+  | .include url => fence "include" (Data.includeBody url)
   | .hole name => "[[" ++ name ++ "]]"
   | .raw source => source
 where

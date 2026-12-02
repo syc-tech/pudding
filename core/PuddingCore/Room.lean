@@ -2,6 +2,7 @@ import PuddingCore.Wire
 import PuddingCore.MarkdownFormat
 import PuddingDB.History
 import PuddingCore.Auth
+import PuddingCore.Include
 
 /-! A notebook open for editing. The room holds every row of the notebook in memory, with every character
 edit made to it, and an ordered list of events that each browser reads from its own position. Edits are
@@ -77,6 +78,11 @@ structure Room where
   proposal : Option Proposal := none
   /-- The addresses of the pages this notebook published, such as `ada/notes.html`. -/
   published : Array String := #[]
+  /-- Copies of the files the notebook includes, by URL, and why the ones that could not be fetched failed. -/
+  sources : Std.HashMap String Include.Source := {}
+  failed : Std.HashMap String String := {}
+  /-- Files being fetched now, so each is fetched once. -/
+  fetching : Std.HashSet String := {}
   /-- The sharing state changed and is not saved yet. -/
   metaDirty : Bool := false
 
@@ -103,6 +109,10 @@ def load (root : System.FilePath) (notebook : String) : IO Room := do
         continue
       if name == "meta/proposal" then
         room := { room with proposal := (decode t.value : Except String Proposal).toOption }
+        continue
+      if name == "meta/sources" then
+        let got := (decode t.value : Except String (Array Include.Source)).toOption.getD #[]
+        room := { room with sources := Std.HashMap.ofList (got.toList.map fun s => (s.url, s)) }
         continue
       if name == "meta/published" then
         room := { room with published := (decode t.value : Except String (Array String)).toOption.getD #[] }
@@ -143,7 +153,7 @@ def contentHash (page : Page) : String := toString (hash (encode page))
 /-- A row and everything below it, composed. -/
 def compose (room : Room) (id : String) : Array Block :=
   let rows : Outline.Rows := ⟨Std.TreeMap.ofList (room.rows.toList.map fun (k, r) => (k, r.row))⟩
-  rows.compose id
+  Include.expand room.sources (rows.compose id)
 
 /-- Where a page is on the site: `SPACE/PAGE`, or `PAGE` in the global namespace. -/
 def pathOf (space page : String) : String := (if space.isEmpty then page else space ++ "/" ++ page) ++ ".html"
@@ -206,6 +216,29 @@ def contentChanged (room : Room) : Room :=
       let room := { room with proposal := some { p with content := now, approvals := #[] }, metaDirty := true }
       { room with events := room.events.push (sharingEvent room "The notebook changed, so everyone needs to approve again.") }
   | none => room
+
+/-- The blocks of a row, as the browser receives them. -/
+def LiveRow.wireBlocks (r : LiveRow) : Array Wire.Value :=
+  match r.blocks with | .seq bs => bs.map Wire.ofValue | _ => #[]
+
+/-- Every URL some row includes. -/
+def Room.includes (room : Room) : Array String :=
+  (room.rows.toArray.flatMap fun (_, r) => Include.urls r.row.body).toList.eraseDups.toArray
+
+/-- Included files with no copy yet, that have not failed. -/
+def Room.missing (room : Room) : Array String :=
+  room.includes.filter fun u => !room.sources.contains u && !room.failed.contains u && !room.fetching.contains u
+
+/-- A file was fetched, or could not be. The rows that include it are sent again so browsers show it, and
+since the content may have changed, approvals to share it start over. -/
+def fetched (room : Room) (url : String) (result : Except String Include.Source) : Room :=
+  let room := match result with
+    | .ok src => { room with sources := room.sources.insert url src, failed := room.failed.erase url, metaDirty := true }
+    | .error e => { room with failed := room.failed.insert url e }
+  let room := { room with fetching := room.fetching.erase url }
+  let users := room.rows.toArray.filter fun (_, r) => (Include.urls r.row.body).contains url
+  let events := users.foldl (fun es (id, r) => es.push { kind := some (.rendered { row := id, blocks := r.wireBlocks }) }) room.events
+  contentChanged { room with events }
 
 /-- Whether `id` is `ancestor` or below it. -/
 partial def below (rows : Std.HashMap String LiveRow) (id ancestor : String) (fuel := 10000) : Bool :=
@@ -314,7 +347,8 @@ def save (room : Room) (author : String) : IO Room := do
   let moves := if !room.metaDirty then moves else moves ++ #[
     ⟨scope, "meta/members", some { value := encode room.members }⟩,
     ⟨scope, "meta/proposal", room.proposal.map fun p => { value := encode p }⟩,
-    ⟨scope, "meta/published", some { value := encode room.published }⟩]
+    ⟨scope, "meta/published", some { value := encode room.published }⟩,
+    ⟨scope, "meta/sources", some { value := encode (room.sources.toArray.qsort (·.1 < ·.1) |>.map (·.2)) }⟩]
   let tx : Transaction := { base := room.base, «message» := s!"Edit {room.notebook}", changes := #[], moves := some moves }
   match ← publish room.root author tx with
   | .ok id =>
@@ -400,6 +434,9 @@ def share (root : System.FilePath) (room : Room) (user : String × String) (acti
       unless ← Auth.canPublish root p.proposer p.space do
         return (room, some "The proposer can no longer publish there.")
       let page := proposed room p
+      -- A page is only shared with its included files in it, as everyone saw them.
+      if let some url := page.blocks.findSome? (fun | .include u => some u | _ => none) then
+        return (room, some s!"{url} has not been fetched yet: {(room.failed.get? url).getD "try again in a moment."}")
       match ← publishPage root user.1 page with
       | .ok _ =>
         let published := if room.published.contains page.path then room.published else room.published.push page.path
