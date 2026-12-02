@@ -123,6 +123,34 @@ private def typing : IO Unit := do
   check (seen.all (Text.text · == final)) "everyone ends with the same text"
   check (final.length > 100) s!"the text grew: {final}"
 
+structure Todo where
+  done : Bool
+  title : String
+  deriving PuddingDB.Encode, PuddingDB.Decode, BEq, Repr
+
+open PuddingDB in
+/-- Markdown task items read and written as `Todo`s, through a rule the server holds. -/
+private def todos : IO Unit := do
+  let rule : Rule := {
+    source := .ctor "Pudding.Item.mk" [
+      ("blocks", .seq [.ctor "Pudding.Block.paragraph" [("body", .seq [.ctor "Pudding.Inline.text" [("value", .var 1)]])]]),
+      ("checked", .ctor "Option.some" [("val", .var 0)])]
+    view := .ctor "Todo.mk" [("done", .var 0), ("title", .var 1)] }
+  let doc := encode (← parse "- [ ] buy milk\n- [x] write *proof*\n- plain\n- [x] call Ada")
+  let found := rule.occurrences doc
+  let read ← found.mapM fun (_, v) => IO.ofExcept (decode v : Except String Todo)
+  check (read == #[⟨false, "buy milk"⟩, ⟨true, "call Ada"⟩]) s!"todos read: {repr read}"
+  -- Write one Todo back: only that item changes.
+  let (path, _) := found[0]!
+  let lens := (focus path).comp rule.lens
+  let some written := lens.put (encode (Todo.mk true "buy oat milk")) doc | throw (IO.userError "write refused")
+  let blocks ← IO.ofExcept (decode written : Except String (Array Block))
+  check (Markdown.exportPage ⟨"x.html", "x", blocks⟩ == "- [x] buy oat milk\n- [x] write *proof*\n- plain\n- [x] call Ada\n")
+    s!"written: {Markdown.exportPage ⟨"x.html", "x", blocks⟩}"
+  check (lens.put (encode (Todo.mk false "buy milk")) doc == some doc) "an unchanged todo changes nothing"
+  -- A view the rule cannot write is refused, not stored.
+  check (lens.put (encode "not a todo") doc).isNone "a value of another shape is refused"
+
 def main : IO Unit := do
   parsing
   roundTrip
@@ -130,4 +158,5 @@ def main : IO Unit := do
   ranks
   storing
   typing
+  todos
   IO.println "outline tests passed"

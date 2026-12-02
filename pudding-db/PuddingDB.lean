@@ -1,4 +1,5 @@
 import PuddingDB.Instances
+import PuddingDB.Rule
 
 open Lean
 namespace PuddingDB

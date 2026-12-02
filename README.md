@@ -158,6 +158,7 @@ Lean proves these facts, using only its standard axioms:
 | `Tree.Holds.hash`, `Tree.rootHash_perm` | A tree's hash depends only on its contents, not on their order or on earlier changes. |
 | `Tree.reads_find?`, `Tree.reads_entries` | Finding a key and listing a tree always succeed. They give the right entries. |
 | `Record.decode_encode` | Decoding an encoded record gives it back exactly, whatever bytes are around it. |
+| `Lens.comp`, `Format.lens`, `Lens.checked` | Composed lenses, file formats and rule translations all keep the three lens laws: writing back an unchanged view changes nothing, what is written is read back, and a new source reads back as its view. |
 | `Text.text_eq` | People editing one row at once see the same text once they have the same edits, whatever order the edits arrived in. |
 | `Rank.between_some`, `Rank.between_none` | A new row's position always fits strictly between its neighbours, and leaves room before it. |
 | `Record.decode_part` | Decoding only the start of a record either fails, so the log reads more, or gives the right record. |
@@ -324,6 +325,24 @@ structure, so a new kind of block does not change the protocol. The server
 decodes everything it receives with the Lean type. `lake exe wireTests` checks
 that protobuf.js reads the server's messages as the contract says. It needs
 Node and `npm install` in `tests/wire`.
+
+## Translations
+
+The server translates between shapes of objects, so an application does not
+import other formats. A `Rule` is a source pattern and a view pattern over the
+same variables. It is data, so applications can register rules at run time.
+This rule reads Markdown task items as `Todo` values:
+
+```text
+Item.mk{blocks: [paragraph{body: [text{value: ?1}]}], checked: some{val: ?0}}
+  ⇅
+Todo.mk{done: ?0, title: ?1}
+```
+
+Writing a `Todo` back changes only the parts its variables cover. Every write
+is checked to read back exactly as written, and a write that would not is
+refused. The three lens laws are proved for every rule. That a write to a
+well-formed rule always succeeds is tested, not yet proved.
 
 ## Register a site module
 
