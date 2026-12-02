@@ -58,10 +58,25 @@ def runAt (cs : Array Char) (i : Nat) (c : Char) : Nat := Id.run do
   while cs[i + n]? == some c do n := n + 1
   return n
 
+/-- A document's link reference definitions: each label, normalized, with its destination and title. -/
+abbrev Refs := Array (String × String × String)
+
+/-- Labels match ignoring case and how whitespace is spelled. -/
+def normalizeLabel (s : String) : String :=
+  " ".intercalate (((s.toLower.map fun c => if c == '\t' || c == '\n' then ' ' else c).splitOn " ").filter (!·.isEmpty))
+
+def Refs.find (refs : Refs) (label : String) : Option (String × String) :=
+  let k := normalizeLabel label
+  if k.isEmpty then none else (refs.find? (·.1 == k)).map (·.2)
+
 /-- Where a piece of inline text is printed. -/
 structure Ctx where
   /-- Inside a table cell, where `|` must be escaped. -/
   table : Bool := false
+  /-- The document's link reference definitions. -/
+  refs : Refs := #[]
+  /-- Inside a link's text, where bare addresses are not links. -/
+  inLink : Bool := false
   deriving Inhabited
 
 /-! ### Printing inline content the default way -/
@@ -101,7 +116,7 @@ def escapePieces (ctx : Ctx) (s : String) (start last : Bool) (beforeLink := fal
     -- Text that would read as a bare web address.
     let boundary := fun (k : Nat) => k == 0 || (cs[k - 1]?.map fun p => isWs p || "*_~(".contains p) == some true
     let wordAt := fun (k : Nat) (w : String) => slice cs k (k + w.length) == w
-    let bareUrl := (c == ':' && ((i ≥ 4 && wordAt (i - 4) "http:" && boundary (i - 4)) ||
+    let bareUrl := !ctx.inLink && (c == ':' && ((i ≥ 4 && wordAt (i - 4) "http:" && boundary (i - 4)) ||
         (i ≥ 5 && wordAt (i - 5) "https:" && boundary (i - 5))) && wordAt (i + 1) "//") ||
       (c == '.' && i ≥ 3 && wordAt (i - 3) "www." && boundary (i - 3))
     let piece :=
@@ -155,7 +170,7 @@ partial def defaultInline (ctx : Ctx) (x : Inline) (start last : Bool) (beforeLi
   | .emphasis xs, _, _ => "*" ++ defaultInlines ctx xs false false ++ "*"
   | .strong xs, _, _ => "**" ++ defaultInlines ctx xs false false ++ "**"
   | .strike xs, _, _ => "~~" ++ defaultInlines ctx xs false false ++ "~~"
-  | .link url title xs, _, _ => "[" ++ defaultInlines ctx xs false false ++ "]" ++ destination url title
+  | .link url title xs, _, _ => "[" ++ defaultInlines { ctx with inLink := true } xs false false ++ "]" ++ destination url title
   | .image url title xs, _, _ => "![" ++ defaultInlines ctx xs false false ++ "]" ++ destination url title
   | .math display _ tex, _, _ => if display then "$$" ++ tex ++ "$$" else "$" ++ tex ++ "$"
   | .hole name, _, _ => "[[" ++ name ++ "]]"
@@ -332,9 +347,37 @@ def bareUrl (cs : Array Char) (i hi : Nat) : Option (String × Nat) := Id.run do
   if !domain.contains '.' || !domain.all (fun c => c.isAlphanum || c == '.' || c == '-' || c == '_') then return none
   return some (scheme ++ slice cs i e, e)
 
+/-- A link reference definition on one line, `[label]: destination "title"`: its label, destination and
+title. -/
+def refDef (line : String) : Option (String × String × String) := Id.run do
+  if leadingSpaces line > 3 then return none
+  let cs := (line.trimAsciiStart.toString).toList.toArray
+  if cs[0]? != some '[' then return none
+  let some j := closeBracket cs 0 cs.size | return none
+  let label := slice cs 1 j
+  if cs[j + 1]? != some ':' || label.contains '[' || label.length > 999 || normalizeLabel label == "" then return none
+  -- The rest reads as a link's tail once it is put in parentheses.
+  let rest := (slice cs (j + 2) cs.size).trimAscii.toString
+  if rest.isEmpty || rest.startsWith "<>" then return none
+  let tail := ("(" ++ rest ++ ")").toList.toArray
+  match linkTail tail 0 tail.size with
+  | some (url, title, e) => if e == tail.size then return some (normalizeLabel label, url, title) else return none
+  | none => return none
+
+/-- The definitions in some lines, the first of each label winning. -/
+def refsIn (text : String) : Refs :=
+  (text.splitOn "\n").foldl (init := #[]) fun acc line =>
+    match refDef line with
+    | some (k, u, t) => if acc.any (·.1 == k) then acc else acc.push (k, u, t)
+    | none => acc
+
+/-- Text between blocks that may be kept as it is: blank lines and definitions. -/
+def keptBetween (t : String) : Bool :=
+  t.startsWith "\n" && (t.splitOn "\n").all fun line => isBlank line || (refDef line).isSome
+
 mutual
 /-- Read inline content between `lo` and `hi` into pieces, before emphasis is matched. -/
-partial def scan (cs : Array Char) (lo hi : Nat) : Array Piece := Id.run do
+partial def scan (refs : Refs) (cs : Array Char) (lo hi : Nat) (inLink := false) : Array Piece := Id.run do
   let mut out : Array Piece := #[]
   let mut i := lo
   while i < hi do
@@ -401,9 +444,20 @@ partial def scan (cs : Array Char) (lo hi : Nat) : Array Piece := Id.run do
         i := i + 1
     else if c == '[' || (c == '!' && cs[i + 1]? == some '[') then
       let opener := if c == '!' then 2 else 1
-      match (closeBracket cs (i + opener - 1) hi).bind fun j => (linkTail cs (j + 1) hi).map (j, ·) with
+      let inline := (closeBracket cs (i + opener - 1) hi).bind fun j => (linkTail cs (j + 1) hi).map (j, ·)
+      -- Otherwise a reference: `[text][label]`, `[text][]` or `[text]`, to a label the document defines.
+      let reference := if inline.isSome then none else (closeBracket cs (i + opener - 1) hi).bind fun j =>
+        let text := slice cs (i + opener) j
+        let full := if cs[j + 1]? == some '[' then (closeBracket cs (j + 1) hi).map fun k => (slice cs (j + 2) k, k + 1) else none
+        match full with
+        | some (label, e) =>
+          let label := if label.isEmpty then text else label
+          (refs.find label).map fun (url, title) => (j, url, title, e)
+        | none => if text.contains '[' then none else (refs.find text).map fun (url, title) => (j, url, title, j + 1)
+      match inline <|> reference with
       | some (j, url, title, e) =>
-        let children := finishPieces (process (scan cs (i + opener) j))
+        -- A link's text cannot hold another link, so bare addresses in it stay text.
+        let children := finishPieces (process (scan refs cs (i + opener) j (inLink || c == '[')))
         let value := if c == '!' then Inline.image url title (children.map nodeValue)
           else .link url title (children.map nodeValue)
         out := out.push (.node (.wrap value (slice cs i (i + opener)) (slice cs j e) children))
@@ -415,7 +469,7 @@ partial def scan (cs : Array Char) (lo hi : Nat) : Array Piece := Id.run do
       let (url, shown, e) := (autolink cs i hi).get!
       out := out.push (.node (.wrap (.link url "" #[.text shown]) "<" ">" #[.text #[(shown, shown)]]))
       i := e
-    else if (c == 'h' || c == 'w') && (bareUrl cs i hi).isSome then
+    else if !inLink && (c == 'h' || c == 'w') && (bareUrl cs i hi).isSome then
       let (url, e) := (bareUrl cs i hi).get!
       let shown := slice cs i e
       out := out.push (.node (.wrap (.link url "" #[.text shown]) "" "" #[.text #[(shown, shown)]]))
@@ -546,12 +600,12 @@ partial def layoutsOf (ctx : Ctx) (nodes : Array PNode) (start last : Bool) : Ar
 
 def parseInlines (ctx : Ctx) (s : String) (start last : Bool) : Array Inline × Array Layout :=
   let cs := s.toList.toArray
-  let nodes := finishPieces (process (scan cs 0 cs.size))
+  let nodes := finishPieces (process (scan ctx.refs cs 0 cs.size ctx.inLink))
   (nodes.map nodeValue, layoutsOf ctx nodes start last)
 
 /-! ### Printing inline content with a layout -/
 
-private def delimsFit : Inline → String → String → Bool
+private def delimsFit (refs : Refs) : Inline → String → String → Bool
   | .emphasis _, o, c => o == c && (o == "*" || o == "_")
   | .strong _, o, c => o == c && (o == "**" || o == "__")
   | .strike _, o, c => o == c && (o == "~~" || o == "~")
@@ -560,13 +614,18 @@ private def delimsFit : Inline → String → String → Bool
   | .link url "" #[.text shown], "", "" =>
     let cs := shown.toList.toArray
     bareUrl cs 0 cs.size == some (url, cs.size)
-  | .link url title _, o, c => o == "[" && fitsTail url title c
-  | .image url title _, o, c => o == "![" && fitsTail url title c
+  | .link url title xs, o, c => o == "[" && (fitsTail url title c || fitsRef url title xs c)
+  | .image url title xs, o, c => o == "![" && (fitsTail url title c || fitsRef url title xs c)
   | _, _, _ => false
 where
   fitsTail (url title c : String) : Bool :=
     let cs := c.toList.toArray
     cs[0]? == some ']' && (linkTail cs 1 cs.size == some (url, title, cs.size))
+  /-- `]`, `][]` or `][label]`, for a label that still names this destination and title. -/
+  fitsRef (url title : String) (xs : Array Inline) (c : String) : Bool :=
+    let label := if c == "]" || c == "][]" then String.join (xs.toList.map Inline.plain)
+      else if c.startsWith "][" && c.endsWith "]" then ((c.drop 2).dropEnd 1).toString else ""
+    !label.contains ']' && refs.find label == some (url, title)
 
 mutual
 /-- Print inline content, using each part of the layout that still spells the same value. -/
@@ -578,11 +637,12 @@ partial def printInline (ctx : Ctx) (x : Inline) (l : Layout) (start last : Bool
   | .link _ _ xs, .node ts cs | .image _ _ xs, .node ts cs =>
     let o := ts.getD 0 ""
     let c := ts.getD 1 ""
-    if delimsFit x o c && (o == "<" || o == "") then
+    if delimsFit ctx.refs x o c && (o == "<" || o == "") then
       o ++ String.join (xs.toList.map Inline.plain) ++ c
     else
-    let (o, c) := if delimsFit x o c then (o, c) else ((defaultDelims x)[0]!, (defaultDelims x)[1]!)
-    o ++ printInlines ctx xs cs false false ++ c
+    let (o, c) := if delimsFit ctx.refs x o c then (o, c) else ((defaultDelims x)[0]!, (defaultDelims x)[1]!)
+    let inner := match x with | .link .. => { ctx with inLink := true } | _ => ctx
+    o ++ printInlines inner xs cs false false ++ c
   | .text v, .spell sps =>
     -- Spellings are used only if the text still reads as this value.
     let pieces := sps.foldl (init := escapePieces ctx v start last beforeLink) fun ps sp =>
@@ -647,15 +707,19 @@ def fenceCloses (c : Char) (n : Nat) (line : String) : Bool :=
 delimiter, and the rest of the line. -/
 def listMarker (line : String) : Option (String × Option (Nat × Char) × Char × String) :=
   let cs := line.toList.toArray
+  -- A marker may be indented by up to three spaces; the indent is part of the marker.
+  let ind := runAt cs 0 ' '
+  if ind > 3 then none else
   let (len, ordered, ch) : Nat × Option (Nat × Char) × Char :=
-    match cs[0]? with
-    | some '-' | some '+' | some '*' => (1, none, cs[0]!)
+    match cs[ind]? with
+    | some '-' | some '+' | some '*' => (1, none, cs[ind]!)
     | _ =>
-      let d := (cs.toList.takeWhile Char.isDigit).length
-      if d ≥ 1 && d ≤ 9 && (cs[d]? == some '.' || cs[d]? == some ')') then
-        (d + 1, some ((slice cs 0 d).toNat!, cs[d]!), cs[d]!)
+      let d := ((cs.toList.drop ind).takeWhile Char.isDigit).length
+      if d ≥ 1 && d ≤ 9 && (cs[ind + d]? == some '.' || cs[ind + d]? == some ')') then
+        (d + 1, some ((slice cs ind (ind + d)).toNat!, cs[ind + d]!), cs[ind + d]!)
       else (0, none, ' ')
   if len == 0 then none else
+  let len := ind + len
   let sp := runAt cs len ' '
   if sp == 0 || sp > 4 || len + sp ≥ cs.size then none else
   some (slice cs 0 (len + sp), ordered, ch, slice cs (len + sp) cs.size)
@@ -751,26 +815,26 @@ def taskFits (checked : Option Bool) (tok : String) : Bool :=
 
 mutual
 /-- Print one block. `none` means this block cannot be written as Markdown. -/
-partial def printBlock (b : Block) (l : Layout) : Option String :=
+partial def printBlock (refs : Refs) (b : Block) (l : Layout) : Option String :=
   match b with
   | .paragraph xs =>
-    some (l.tok 0 "" ++ printInlines {} xs (childrenOf l) true true ++ l.tok 1 "")
+    some (l.tok 0 "" ++ printInlines { refs } xs (childrenOf l) true true ++ l.tok 1 "")
   | .heading level xs =>
     if level == 0 || level > 6 then none else
     let under := l.tok 2 ""
     let underChar := if level == 1 then '=' else '-'
     if level ≤ 2 && !under.trimAscii.isEmpty && under.trimAsciiEnd.toString.all (· == underChar) then
       -- A heading underlined with `=` or `-`.
-      some (printInlines {} xs (childrenOf l) true true ++ "\n" ++ under)
+      some (printInlines { refs } xs (childrenOf l) true true ++ "\n" ++ under)
     else
     let opener := l.tok 0 (rep '#' level ++ " ")
     let opener := if atxLevel opener == some level then opener else rep '#' level ++ " "
-    some (opener ++ printInlines {} xs (childrenOf l) false true ++ l.tok 1 "")
+    some (opener ++ printInlines { refs } xs (childrenOf l) false true ++ l.tok 1 "")
   | .rule => let t := l.tok 0 "---"; some (if isThematic t then t else "---")
   | .hole name => some ("[[" ++ name ++ "]]")
   | .raw s => some s
   | .quote xs => do
-    let inner ← printDoc xs (l.child 0) "\n\n" false
+    let inner ← printDoc refs xs (l.child 0) "\n\n" false
     some (prefixLines inner fun i line =>
       let d := if isBlank line then ">" else "> "
       let t := l.tok i d
@@ -788,7 +852,7 @@ partial def printBlock (b : Block) (l : Layout) : Option String :=
         | _, _ => d
       let task := il.tok 1 (taskBox item.checked)
       let task := if taskFits item.checked task then task else taskBox item.checked
-      let inner ← printDoc item.blocks (il.child 0) sep false
+      let inner ← printDoc refs item.blocks (il.child 0) sep false
       let width := marker.length
       let text := prefixLines inner fun k line =>
         if k == 0 then marker ++ task
@@ -801,7 +865,7 @@ partial def printBlock (b : Block) (l : Layout) : Option String :=
       let pieces := defaultRowPieces cells.size
       let mut out := rl.tok 0 pieces[0]!
       for (cell, k) in cells.zipIdx do
-        out := out ++ printInlines { table := true } cell (childrenOf (rl.child k)) false false ++
+        out := out ++ printInlines { table := true, refs } cell (childrenOf (rl.child k)) false false ++
           rl.tok (k + 1) pieces[k + 1]!
       return out
     let sepDefault := String.join ((defaultRowPieces n).toList.zipIdx.map fun (p, k) =>
@@ -813,10 +877,10 @@ partial def printBlock (b : Block) (l : Layout) : Option String :=
   | .code "" body =>
     if l.tok 3 "" == "indented" && !body.isEmpty && body.endsWith "\n" then
       some (prefixLines (body.dropEnd 1).toString fun _ line => if line.isEmpty then "" else "    ")
-    else printFence (.code "" body) l
-  | b => printFence b l
+    else printFence refs (.code "" body) l
+  | b => printFence refs b l
 
-partial def printFence (b : Block) (l : Layout) : Option String := do
+partial def printFence (refs : Refs) (b : Block) (l : Layout) : Option String := do
     let (info, body) ← fenced b
     -- A dataset's or chart's own spelling, if it still reads as this block.
     let spelled := l.tok 4 ""
@@ -830,14 +894,14 @@ partial def printFence (b : Block) (l : Layout) : Option String := do
     some (o ++ l.tok 1 "" ++ info ++ "\n" ++ body ++ c)
 
 /-- Print blocks: the text before them, the separators between them and the text after them. -/
-partial def printDoc (bs : Array Block) (l : Layout) (sep : String) (final : Bool) : Option String := do
+partial def printDoc (refs : Refs) (bs : Array Block) (l : Layout) (sep : String) (final : Bool) : Option String := do
   if bs.isEmpty then return l.tok 0 "" ++ l.tok 1 ""
   let mut out := l.tok 0 ""
   for (b, i) in bs.zipIdx do
     if i > 0 then
       let t := l.tok (i + 1) sep
-      out := out ++ (if t.startsWith "\n" && t.all (fun c => c == '\n' || c == ' ' || c == '\t') then t else sep)
-    out := out ++ (← printBlock b (l.child i))
+      out := out ++ (if keptBetween t then t else sep)
+    out := out ++ (← printBlock refs b (l.child i))
   return out ++ l.tok 1 (if final then "\n" else "")
 
 partial def childrenOf : Layout → Array Layout
@@ -868,7 +932,7 @@ def nextBlank (lines : Array String) (j : Nat) : Nat := Id.run do
   return k
 
 mutual
-partial def parseBlockAt (lines : Array String) (i : Nat) : Parsed := Id.run do
+partial def parseBlockAt (refs : Refs) (lines : Array String) (i : Nat) : Parsed := Id.run do
   let line := lines[i]!
   let raw := fun (hi : Nat) => Parsed.mk (.raw (String.intercalate "\n" (lines.extract i hi).toList)) .dflt i hi
   if let some (c, n, info) := fenceOpen line then
@@ -899,7 +963,7 @@ partial def parseBlockAt (lines : Array String) (i : Nat) : Parsed := Id.run do
         | _ => ""
       let layout := if spelled.isEmpty then Layout.mk #[rep c n, gap, lines[e]!] #[d, "", d] #[]
         else Layout.node #[rep c n, gap, lines[e]!, "", spelled] #[]
-      return checked lines i (e + 1) ⟨block, layout, i, e + 1⟩
+      return checked refs lines i (e + 1) ⟨block, layout, i, e + 1⟩
   else if let some level := atxLevel line then
     let rest := (line.drop level).toString
     let afterSpace := rest.trimAsciiStart.toString
@@ -912,11 +976,11 @@ partial def parseBlockAt (lines : Array String) (i : Nat) : Parsed := Id.run do
         let c := withoutClose.trimAsciiEnd.toString
         (c, (line.drop (openLen + c.length)).toString)
       else (content, (line.drop (openLen + content.length)).toString)
-    let (xs, ls) := parseInlines {} content false true
+    let (xs, ls) := parseInlines { refs } content false true
     let layout := Layout.mk #[(line.take openLen).toString, closer] #[rep '#' level ++ " ", ""] ls
-    return checked lines i (i + 1) ⟨.heading level xs, layout, i, i + 1⟩
+    return checked refs lines i (i + 1) ⟨.heading level xs, layout, i, i + 1⟩
   else if isThematic line then
-    return checked lines i (i + 1) ⟨.rule, Layout.mk #[line] #["---"] #[], i, i + 1⟩
+    return checked refs lines i (i + 1) ⟨.rule, Layout.mk #[line] #["---"] #[], i, i + 1⟩
   else if line.startsWith ">" then
     -- A line without `>` that continues a paragraph belongs to the quote too.
     let mut j := i
@@ -926,34 +990,45 @@ partial def parseBlockAt (lines : Array String) (i : Nat) : Parsed := Id.run do
     let prefixes := (lines.extract i j).map fun l =>
       if l.startsWith "> " then "> " else if l.startsWith ">" then ">" else ""
     let inner := (lines.extract i j).zipIdx.map fun (l, k) => (l.drop prefixes[k]!.length).toString
-    let (bs, dl) := parseDoc inner false
+    let (bs, dl) := parseDoc refs inner false
     let defaults := (inner.map fun l => if isBlank l then ">" else "> ")
-    return checked lines i j ⟨.quote bs, Layout.mk prefixes defaults #[dl], i, j⟩
+    return checked refs lines i j ⟨.quote bs, Layout.mk prefixes defaults #[dl], i, j⟩
   else if let some (marker, ordered, ch, _) := listMarker line then
-    return parseList lines i marker ordered ch
+    return parseList refs lines i marker ordered ch
   else if line.contains '|' && i + 1 < lines.size && isTableSep lines[i + 1]! then
     let (head, headPieces) := splitRow line
     let sep := lines[i + 1]!
     if (splitRow sep).1.size != head.size then return raw (nextBlank lines i)
     let mut j := i + 2
     while j < lines.size && !isBlank lines[j]! && !interrupts lines[j]! do j := j + 1
-    let rowOf := fun (cells : Array String) (pieces : Array String) =>
-      let parsed := cells.map fun c => parseInlines { table := true } c false false
-      (parsed.map (·.1), Layout.mk pieces (defaultRowPieces cells.size)
+    -- Every row has the header's number of cells: extra cells are dropped, with their text kept in the
+    -- last piece of the layout, and missing cells are empty, printed as nothing.
+    let n := head.size
+    let rowOf := fun (cells : Array String) (pieces : Array String) => Id.run do
+      let m := cells.size
+      let (cells, pieces) : Array String × Array String :=
+        if m > n then
+          let rest := String.join ((List.range (m - n)).map fun k => pieces[n + k]! ++ cells[n + k]!) ++ pieces[m]!
+          (cells.extract 0 n, pieces.extract 0 n ++ #[rest])
+        else if m < n then
+          (cells ++ Array.replicate (n - m) "", pieces.extract 0 m ++ Array.replicate (n - m) "" ++ #[pieces[m]!])
+        else (cells, pieces)
+      let parsed : Array (Array Inline × Array Layout) := cells.map fun c => parseInlines { table := true, refs } c false false
+      return ((parsed.map (·.1) : Array (Array Inline)), Layout.mk pieces (defaultRowPieces n)
         (parsed.map fun (_, ls) => Layout.mk #[] #[] ls))
     let (hv, hl) := rowOf head headPieces
     let rows := (lines.extract (i + 2) j).map fun l => let (c, p) := splitRow l; rowOf c p
     let sepDefault := String.join ((defaultRowPieces head.size).toList.zipIdx.map fun (p, k) =>
       p ++ (if k < head.size then "---" else ""))
     let layout := Layout.mk #[sep] #[sepDefault] (#[hl] ++ rows.map (·.2))
-    return checked lines i j ⟨.table hv (rows.map (·.1)), layout, i, j⟩
+    return checked refs lines i j ⟨.table hv (rows.map (·.1)), layout, i, j⟩
   else if leadingSpaces line ≥ 4 then
     let mut j := i
     while j < lines.size && (isBlank lines[j]! || leadingSpaces lines[j]! ≥ 4) do j := j + 1
     while j > i + 1 && isBlank lines[j - 1]! do j := j - 1
     let body := String.join ((lines.extract i j).toList.map fun l => (l.drop 4).toString ++ "\n")
     let d := fenceOf body ""
-    return checked lines i j ⟨.code "" body, .node #[d, "", d, "indented"] #[], i, j⟩
+    return checked refs lines i j ⟨.code "" body, .node #[d, "", d, "indented"] #[], i, j⟩
   else if line.startsWith "[" && (line.splitOn "]:").length > 1 then
     return raw (nextBlank lines i)
   else
@@ -970,25 +1045,25 @@ partial def parseBlockAt (lines : Array String) (i : Nat) : Parsed := Id.run do
       let under := lines[j]!
       let level := if under.trimAscii.toString.front == '=' then 1 else 2
       let content := String.intercalate "\n" (lines.extract i j).toList
-      let (xs, ls) := parseInlines {} content true true
+      let (xs, ls) := parseInlines { refs } content true true
       let layout := Layout.node #["", "", under] ls
-      return checked lines i (j + 1) ⟨.heading level xs, layout, i, j + 1⟩
+      return checked refs lines i (j + 1) ⟨.heading level xs, layout, i, j + 1⟩
     else
       let text := String.intercalate "\n" (lines.extract i j).toList
       if text.trimAscii.toString == "" then return raw j
       let lead := (text.toList.takeWhile (· == ' ')).length
       let trail := (text.toList.reverse.takeWhile (fun c => c == ' ' || c == '\t')).length
       let body := ((text.drop lead).dropEnd trail).toString
-      let (xs, ls) := parseInlines {} body true true
+      let (xs, ls) := parseInlines { refs } body true true
       let block := match xs with
         | #[.hole n] => Block.hole n
         | _ => .paragraph xs
       let layout := match block with
         | .hole _ => .dflt
         | _ => Layout.mk #[spaces lead, (text.drop (text.length - trail)).toString] #["", ""] ls
-      return checked lines i j ⟨block, layout, i, j⟩
+      return checked refs lines i j ⟨block, layout, i, j⟩
 
-partial def parseList (lines : Array String) (i : Nat) (_marker0 : String)
+partial def parseList (refs : Refs) (lines : Array String) (i : Nat) (_marker0 : String)
     (ordered0 : Option (Nat × Char)) (ch : Char) : Parsed := Id.run do
   let mut items : Array (Item Block) := #[]
   let mut itemLayouts : Array Layout := #[]
@@ -1016,10 +1091,14 @@ partial def parseList (lines : Array String) (i : Nat) (_marker0 : String)
     let rest := (lines.extract (j + 1) e).map fun l =>
       if isBlank l then (l, "") else if leadingSpaces l ≥ width then ((l.take width).toString, (l.drop width).toString)
       else ("", l)
-    let (bs, dl) := parseDoc (#[firstText] ++ rest.map (·.2)) false
-    if dl != .dflt then
-      for t in (match dl with | .node ts _ => ts.extract 2 ts.size | _ => #[]) do
-        if t != "\n" then tight := false
+    let (bs, dl) := parseDoc refs (#[firstText] ++ rest.map (·.2)) false
+    -- Blocks in an item with a blank line between them make the list loose. A default layout's
+    -- separators are blank lines.
+    let between := match dl with
+      | .node ts _ => ts.extract 2 ts.size
+      | _ => Array.replicate (bs.size - 1) "\n\n"
+    for t in between do
+      if t != "\n" then tight := false
     let contDefaults := rest.map fun (_, l) => if isBlank l then "" else spaces width
     itemLayouts := itemLayouts.push
       (Layout.mk (#[marker, task] ++ rest.map (·.1)) (#[itemMarker (ordered0.map (·.1)) items.size, taskBox checked] ++ contDefaults) #[dl])
@@ -1046,21 +1125,25 @@ partial def parseList (lines : Array String) (i : Nat) (_marker0 : String)
   let layout := match layout with
     | .node ts cs => Layout.node (ts.extract 0 items.size ++ #[""] ++ between) cs
     | l => l
-  return checked lines i last ⟨.list (ordered0.map (·.1)) tight items, layout, i, last⟩
+  return checked refs lines i last ⟨.list (ordered0.map (·.1)) tight items, layout, i, last⟩
 
 /-- Keep a parsed block only if it prints back as exactly the lines it came from. -/
-partial def checked (lines : Array String) (lo hi : Nat) (p : Parsed) : Parsed :=
+partial def checked (refs : Refs) (lines : Array String) (lo hi : Nat) (p : Parsed) : Parsed :=
   let source := String.intercalate "\n" (lines.extract lo hi).toList
-  if printBlock p.block p.layout == some source then p else ⟨.raw source, .dflt, lo, hi⟩
+  if printBlock refs p.block p.layout == some source then p else ⟨.raw source, .dflt, lo, hi⟩
 
 /-- Parse lines into blocks, with the text before, between and after them as the layout's tokens. -/
-partial def parseDoc (lines : Array String) (final : Bool) : Array Block × Layout := Id.run do
+partial def parseDoc (refs : Refs) (lines : Array String) (final : Bool) : Array Block × Layout := Id.run do
   let mut parsed : Array Parsed := #[]
   let mut i := 0
   while i < lines.size do
     if isBlank lines[i]! then i := i + 1
+    -- At the top, definitions are skipped like blank lines, and kept in the layout, where they can start
+    -- the document or follow a blank line or another definition, but not continue a paragraph.
+    else if final && (refDef lines[i]!).isSome && (i == 0 || isBlank lines[i - 1]! || (refDef lines[i - 1]!).isSome) then
+      i := i + 1
     else
-      let p := parseBlockAt lines i
+      let p := parseBlockAt refs lines i
       parsed := parsed.push p
       i := max p.hi (i + 1)
   if parsed.isEmpty then
@@ -1086,9 +1169,20 @@ def unrawValue : PuddingDB.Value → Option String
   | .seq #[.ctor "Pudding.Block.raw" #[("source", .str s)]] => some s
   | _ => none
 
-def parse (s : String) : Array Block × Layout := parseDoc (s.splitOn "\n").toArray true
+/-- The definitions a document's layout keeps, between and around its blocks. -/
+def layoutRefs (l : Layout) : Refs :=
+  match l with
+  | .node ts _ => refsIn ("\n".intercalate ts.toList)
+  | _ => #[]
 
-def print (bs : Array Block) (l : Layout) : Option String := printDoc bs l "\n\n" true
+/-- Parse a document. Which lines are definitions does not depend on them, so a first pass finds them and
+a second reads the links that use them. -/
+def parse (s : String) : Array Block × Layout :=
+  let lines := (s.splitOn "\n").toArray
+  let refs := layoutRefs (parseDoc #[] lines true).2
+  parseDoc refs lines true
+
+def print (bs : Array Block) (l : Layout) : Option String := printDoc (layoutRefs l) bs l "\n\n" true
 
 /-- Markdown files. Both format laws hold, whatever the parser above does. -/
 def format : PuddingDB.Format PuddingDB.Value (Option Layout) :=

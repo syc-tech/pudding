@@ -59,6 +59,10 @@ def samples : List (String × String) := [
   ("setext", "Title\n=====\n\nSub\n---\n"),
   ("indented", "    code\n    more\n\npara\n"),
   ("reference", "[a][x]\n\n[x]: http://x.org\n"),
+  ("references", "[Docs]: <https://x.org/a b> \"The docs\"\n[img]: ./i.png\n\nSee [the docs][docs], [Docs][], [docs] and ![an image][IMG].\n\n> [quoted][docs]\n\n- [listed][Docs]\n\n[unknown] stays text, and [x][nope] too.\n\n[late]: /late 'Late'\n[Late] works before or after.\n"),
+  ("indented list", "Some text:\n * one\n * two\n   continued\n\n * [link](x):\n\n   - nested after a blank\n"),
+  ("link text", "See [www.a.org/b](https://www.a.org/b/) and [http://x.org](http://x.org).\n"),
+  ("ragged table", "| a | b |\n|---|---|\n| x | y | z |\n| only |\n"),
   ("autolink", "<http://x.org> and www.example.com and https://a.b/c\n"),
   ("lazy", "> quote\nlazy line\n\n- item\nlazy item\n"),
   ("html", "<div>\nhi\n</div>\n"),
@@ -103,7 +107,7 @@ def editOne (name source : String) : IO Unit := do
     -- Every line outside the edited block is unchanged.
     let before := lines source
     let after := lines text
-    let blockLines := ((printBlock blocks[i]! (layout.child i)).getD "").splitOn "\n" |>.length
+    let blockLines := ((printBlock (layoutRefs layout) blocks[i]! (layout.child i)).getD "").splitOn "\n" |>.length
     let common := (List.range (min before.size after.size)).takeWhile (fun k => before[k]! == after[k]!) |>.length
     let tail := (List.range (min before.size after.size)).takeWhile
       (fun k => before[before.size - 1 - k]! == after[after.size - 1 - k]!) |>.length
@@ -138,13 +142,37 @@ def datasets : IO Unit := do
   let (bs, _) := parse "```dataset name=x\na,b\n1\n```\n"
   check (match bs with | #[.code _ _] => true | _ => false) "a ragged table stays code"
 
+/-- A reference link is a link like any other. Changing its destination writes it inline, and the
+definition stays. -/
+def references : IO Unit := do
+  let source := "Read [the guide][g].\n\n[g]: https://x.org/guide\n"
+  let (bs, l) := parse source
+  check (bs == #[.paragraph #[.text "Read ", .link "https://x.org/guide" "" #[.text "the guide"], .text "."]]) s!"a reference link: {(Lean.toJson bs).compress}"
+  check (print bs l == some source) "printed as written"
+  let moved := #[Block.paragraph #[.text "Read ", .link "https://x.org/new" "" #[.text "the guide"], .text "."]]
+  check (print moved l == some "Read [the guide](https://x.org/new).\n\n[g]: https://x.org/guide\n") s!"a moved link: {print moved l}"
+  -- A definition cannot continue a paragraph, so this is text.
+  let (bs, _) := parse "Text\n[g]: /x\n"
+  check (match bs with | #[.paragraph _] => true | _ => false) "a definition inside a paragraph is text"
+
 def main (args : List String) : IO Unit := do
+  -- `formatTests --files A B …` reports on other files instead.
+  if args.head? == some "--files" then
+    let mut good := 0
+    let mut all := 0
+    for path in args.tail.filter (· != "-v") do
+      let (_, raws, same) ← report path (← IO.FS.readFile path) (args.contains "-v")
+      all := all + 1
+      if raws == 0 && same then good := good + 1
+    IO.println s!"{good} of {all} files parse fully and agree with md4c"
+    return
   datasets
+  references
   let mut differ := #[]
   for (name, source) in samples do
     let (_, raws, same) ← report name source (args.contains "-v")
     if !same || raws > 0 then differ := differ.push name
-  check (differ == #["reference"]) s!"only reference links should differ from md4c: {differ}"
+  check differ.isEmpty s!"these differ from md4c: {differ}"
   for path in ["README.md", "pudding-db/README.md", "docs/index.md.tpl"] do
     let source ← IO.FS.readFile path
     let (_, raws, same) ← report path source (args.contains "-v")

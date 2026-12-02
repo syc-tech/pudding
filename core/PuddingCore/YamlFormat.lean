@@ -249,6 +249,51 @@ def inlineValue (rest : String) : Option (Value × String × String) := do
 partial def gapFrom (lines : Array String) (j : Nat) : Nat :=
   if j < lines.size && isGap lines[j]! then gapFrom lines (j + 1) else j
 
+/-- Fold the lines of a `>` block scalar, without its indentation: a line break between two lines of
+text is a space, blank lines between them are line breaks, and lines indented further keep their
+breaks. -/
+def fold (body : Array String) : String := Id.run do
+  let more := fun (l : String) => l.startsWith " " || l.startsWith "\t"
+  let mut out := ""
+  let mut prev : Option String := none
+  let mut blanks := 0
+  for l in body do
+    if l.isEmpty then blanks := blanks + 1; continue
+    match prev with
+    | none => out := String.join (List.replicate blanks "\n") ++ l
+    | some p =>
+      let kept := more p || more l
+      let breaks := if kept then blanks + 1 else blanks
+      out := out ++ (if breaks == 0 then " " else String.join (List.replicate breaks "\n")) ++ l
+    prev := some l
+    blanks := 0
+  return out
+
+/-- The lines of a folded scalar after its text changes from `old` to `new`: lines wholly before or after
+the change stay as they are, and the lines the change touches become one line. `none` if that does not
+fold to `new`. -/
+def refold (body : Array String) (old new : String) : Option (Array String) := do
+  let o := old.toList.toArray
+  let n := new.toList.toArray
+  let mut p := 0
+  while p < o.size && p < n.size && o[p]! == n[p]! do p := p + 1
+  let mut q := 0
+  while q < o.size - p && q < n.size - p && o[o.size - 1 - q]! == n[n.size - 1 - q]! do q := q + 1
+  -- Each line of text, with where it starts and ends in the old text.
+  let mut spans : Array (Nat × Nat × Nat) := #[]
+  for k in [0:body.size] do
+    if body[k]!.isEmpty then continue
+    let upTo := (fold (body.extract 0 (k + 1))).length
+    spans := spans.push (k, upTo - body[k]!.length, upTo)
+  let touched := spans.filter fun (_, a, b) => b ≥ p && a ≤ o.size - q
+  let (first, a, _) ← touched[0]?
+  let (last, _, b) ← touched.back?
+  let middle := String.ofList (n.extract a (n.size - (o.size - b))).toList
+  if middle.contains '\n' || middle.isEmpty || middle.startsWith " " || middle.startsWith "\t" then none
+  let lines := body.extract 0 first ++ #[middle] ++ body.extract (last + 1) body.size
+  if fold lines == new then some lines else none
+
+
 mutual
 /-- Parse the block node whose first line is `i`, at column `c`: its value, its layout and the first
 line after it. -/
@@ -297,9 +342,32 @@ partial def entryValue (lines : Array String) (g c : Nat) (rest : String) :
   else if trimmed.startsWith "|" then
     let (v, l, next) ← literal lines g c rest
     return (v, l, ":", "", next)
+  else if trimmed.startsWith ">" then
+    let (v, l, next) ← folded lines g c rest
+    return (v, l, ":", "", next)
   else
     let (v, spelling, after) ← inlineValue (rest.drop sp).toString
     return (v, .node #["scalar", spelling] #[], ":" ++ spaces sp, after, g + 1)
+
+/-- A folded block scalar `>` or `>-`, indented more than `c`. The layout keeps its lines, since many
+spellings fold to the same text. -/
+partial def folded (lines : Array String) (g c : Nat) (rest : String) : Option (Value × Layout × Nat) := do
+  let header := rest.trimAscii.toString
+  if header != ">" && header != ">-" then none
+  let mut k := g + 1
+  while k < lines.size && (lines[k]!.trimAscii.isEmpty || indentOf lines[k]! > c) do k := k + 1
+  let some first := (lines.extract (g + 1) k).find? (!·.trimAscii.isEmpty) | none
+  let ind := indentOf first
+  while k > g + 1 && lines[k - 1]!.trimAscii.isEmpty && lines[k - 1]!.length ≤ ind do k := k - 1
+  let body := lines.extract (g + 1) k
+  if body.isEmpty then none
+  if ind ≤ c || body.any (fun l => !l.isEmpty && indentOf l < ind) then none
+  -- Blank lines inside must be empty, so that the layout's lines say exactly what they hold.
+  if body.any (fun l => l.trimAscii.isEmpty && !l.isEmpty) then none
+  let inner := body.map fun l => (l.drop ind).toString
+  let text := fold inner
+  let source := String.intercalate "\n" inner.toList
+  return (.str (if header == ">" then text ++ "\n" else text), .node #["folded", rest, spaces ind, source] #[], k)
 
 /-- A literal block scalar `|` or `|-`, indented more than `c`. -/
 partial def literal (lines : Array String) (g c : Nat) (rest : String) : Option (Value × Layout × Nat) := do
@@ -413,6 +481,23 @@ partial def printValue (value : Value) (vl : Layout) (colon trailing : String) (
       return ":" ++ header ++ "\n" ++ "\n".intercalate ((body.splitOn "\n").map fun line =>
         if line.isEmpty then "" else ind ++ line)
     else return ": " ++ (← printInline value .dflt)
+  | .node #["folded", header, ind, source] #[], .str s =>
+    -- The lines as written, if they still fold to this text; otherwise the text, quoted.
+    -- After an edit, only the lines the change touches are rewritten.
+    let h := header.trimAscii.toString
+    let lines := (source.splitOn "\n").toArray
+    let text := fold lines
+    let wanted := if h == ">" then (if s.endsWith "\n" then some (s.dropEnd 1).toString else none) else some s
+    let lines := match wanted with
+      | some w => if w == text then some lines else refold lines text w
+      | none => none
+    match lines with
+    | some (lines : Array String) =>
+      if ind.length > c then
+        return ":" ++ header ++ "\n" ++ "\n".intercalate (lines.toList.map fun (line : String) =>
+          if line.isEmpty then "" else ind ++ line)
+      else return ": " ++ (← printInline value .dflt)
+    | none => return ": " ++ (← printInline value .dflt)
   | .node #["scalar", _] #[], _ =>
     let text ← printInline value vl
     let colon := if colon.startsWith ":" && colon.length ≥ 2 && colon.all (fun ch => ch == ':' || ch == ' ') then colon else ": "

@@ -49,7 +49,11 @@ def editStrings (name source : String) : IO Nat := do
   let mut n := 0
   for path in (stringPaths v).extract 0 25 do
     let some (.str old) := Value.at? v path | continue
-    if old.contains '\n' then continue
+    -- Values written over several lines, such as folded `>` scalars, cannot change by just one line.
+    let inline := (source.splitOn "\n").any fun line =>
+      let before := ((line.splitOn old).head?.getD "").trimAscii.toString
+      line.contains old && (before.contains ':' || before.startsWith "-" || before.contains '[' || before.contains ',')
+    if old.contains '\n' || !inline then continue
     for replacement in [old ++ " x", "needs: \"quoting\" # here", "", "true"] do
       if replacement == old then continue
       let some edited := Value.replace v path (.str replacement) | continue
@@ -58,7 +62,7 @@ def editStrings (name source : String) : IO Nat := do
       let a := (source.splitOn "\n").toArray
       let b := (text.splitOn "\n").toArray
       let changed := (List.range (min a.size b.size)).filter (fun k => a[k]! != b[k]!)
-      check (a.size == b.size && changed.length == 1) s!"{name}: an edit changed {changed.length} lines:\n{text}"
+      check (a.size == b.size && changed.length == 1) s!"{name}: replacing {repr old} with {repr replacement} changed {changed.length} lines, from {a.size} to {b.size}"
       n := n + 1
   return n
 
@@ -73,6 +77,17 @@ def main (args : List String) : IO Unit := do
         IO.println s!"line {k}: {ls[k - 1]!}"
         return
     return
+  -- Folded scalars: lines fold to spaces, blank lines to line breaks, and an edit rewrites only the lines it touches.
+  let src := "run: >\n  echo one\n  two\n\n  three\nkeep: >-\n  a\n  b\n"
+  let (v, l) := YamlFormat.format.parse src
+  check (l.isSome && YamlFormat.format.print v l == some src) "folded round trip"
+  check (Value.at? v [.arg "run"] == some (.str "echo one two\nthree\n") && Value.at? v [.arg "keep"] == some (.str "a b")) s!"folded values: {repr v}"
+  let some edited := Value.replace v [.arg "run"] (.str "echo one two\nthree four\n") | throw (IO.userError "replace")
+  check (YamlFormat.format.print edited l == some "run: >\n  echo one\n  two\n\n  three four\nkeep: >-\n  a\n  b\n")
+    s!"a folded edit: {YamlFormat.format.print edited l}"
+  let some edited := Value.replace v [.arg "keep"] (.str "  leading spaces") | throw (IO.userError "replace")
+  check ((YamlFormat.format.print edited l).map (·.contains "keep: \"  leading spaces\"") == some true || (YamlFormat.format.print edited l).map (·.contains "keep: '  leading spaces'") == some true)
+    s!"text that cannot be folded is quoted: {YamlFormat.format.print edited l}"
   -- Real files.
   for path in ["docs/site.yml"] do
     let source ← IO.FS.readFile path
