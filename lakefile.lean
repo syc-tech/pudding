@@ -66,6 +66,10 @@ lean_exe filesTests where
   root := `FilesTests
   srcDir := "tests"
 
+lean_exe yamlTests where
+  root := `YamlTests
+  srcDir := "tests"
+
 lean_exe pudding where
   root := `PuddingMain
   srcDir := "core"

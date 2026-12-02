@@ -373,10 +373,23 @@ blocks, give the same blocks as md4c, and survive an edit to each block with
 every other line unchanged. Reference links (`[a][x]` with `[x]: url`
 elsewhere) are not supported yet, so their definitions are kept raw.
 
+`YamlFormat.format` reads YAML the same way. A mapping is a constructor named
+`Yaml.map` whose arguments are its keys, so a rule can match it to a Lean
+structure; key order, comments, indentation and quoting are layout. It reads
+block mappings and sequences, plain and quoted scalars, one-line flow
+collections and `|` literal blocks. Anchors, tags, folded and multi-line
+scalars and multiple documents are kept raw for now. `lake exe yamlTests
+--files LIST` checks real files: of 44 configuration files in this project's
+dependencies, all print back exactly and 42 are read fully, and 2,175 edits
+to their strings each changed exactly one line. Given a copy of the
+[YAML test suite](https://github.com/yaml/yaml-test-suite) (its `data`
+branch), `lake exe yamlTests DIR` checks that every input prints back exactly
+and that every input read fully matches the suite's expected JSON.
+
 `lake exe pudding files sync [DIR]` keeps a directory and the database in
 step, like a Git working copy. Each text file is a pointer in the `files`
-scope, named by its path: Markdown files are stored as blocks with their
-layout, and other text files as one string. A sync commits the files changed
+scope, named by its path: Markdown and YAML files are stored as their trees
+with their layout, and other text files as one string. A sync commits the files changed
 on disk since the last sync, merged with changes made in the database
 meanwhile, then writes the database's changes to disk. A file changed in both
 places is a conflict, and neither copy is overwritten. Hidden files, `dist`,

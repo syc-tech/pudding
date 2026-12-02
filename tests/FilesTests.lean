@@ -86,6 +86,7 @@ def main : IO Unit := IO.FS.withTempDir fun root => do
   IO.FS.writeFile (site / "todo.md") todo
   IO.FS.writeFile (site / "guides" / "start.md") "Start *here*.\n"
   IO.FS.writeFile (site / "notes.txt") "plain\ntext\n"
+  IO.FS.writeFile (site / "site.yml") "# The site\ntitle:  Pudding   # name\npages:\n  - index\n"
   IO.FS.writeFile (site / ".hidden") "never stored"
   IO.FS.writeBinFile (site / "image.bin") (ByteArray.mk #[0xff, 0xfe, 0x00])
 
@@ -94,7 +95,9 @@ def main : IO Unit := IO.FS.withTempDir fun root => do
   check (r.committed.isSome && r.written.isEmpty && r.skipped == #["image.bin"]) s!"first sync: {repr r}"
   let head ← Version.current root
   let stored ← Files.pointersOf head
-  check (stored.size == 3 && stored.contains "guides/start.md") "three files are stored"
+  check (stored.size == 4 && stored.contains "guides/start.md") "four files are stored"
+  check (((stored.get? "site.yml").map (·.value)) == some (.ctor "Yaml.map" #[("pages", .seq #[.str "index"]), ("title", .str "Pudding")]))
+    "a YAML file is stored as its value"
   check ((stored.get? "todo.md").map (·.value) == some (Files.markdown.read todo).value)
     "a Markdown file is stored as its blocks"
 
