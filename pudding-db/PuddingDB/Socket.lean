@@ -54,19 +54,35 @@ def serve (port : UInt16) (handler : Json → IO Json) : IO Unit := Async.block 
   listener.bind (.v4 ⟨.ofParts 127 0 0 1, port⟩)
   listener.listen 64
   let slots ← Semaphore.new 32
+  -- A commit can wait a long time for the database's lock. It gives up its slot while it waits, so that
+  -- reads never wait for writers. At most 8 commits run at once, and at most 64 wait. Any more are told to
+  -- try again.
+  let commits ← Semaphore.new 8
+  let waiting ← IO.mkRef 0
   IO.println s!"Pudding DB listening on {← listener.getSockName}"
   (← IO.getStdout).flush
   repeat
     await (← slots.acquire)
     let client ← listener.accept
     background (prio := .dedicated) do
+      let held ← IO.mkRef true
       try
-        let reply ← handler (← readFrame client)
+        let request ← readFrame client
+        let isCommit := (request.getObjValAs? String "op").toOption == some "commit"
+        let reply ← if !isCommit then handler request else do
+          let admitted ← waiting.modifyGet fun n => if n < 64 then (true, n + 1) else (false, n)
+          if !admitted then pure (Json.mkObj [("error", "busy")]) else do
+            held.set false
+            slots.release
+            try
+              await (← commits.acquire)
+              try handler request finally commits.release
+            finally waiting.modify (· - 1)
         writeFrame client reply
       catch _ =>
         -- The parentheses keep the following `finally` attached to the outer `try`.
         (try writeFrame client (Json.mkObj [("error", "request_failed")]) catch _ => pure ())
-      finally slots.release
+      finally if ← held.get then slots.release
 
 structure Checkout where
   id : String

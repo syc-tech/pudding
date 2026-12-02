@@ -330,13 +330,18 @@ private def create (path : System.FilePath) : IO Unit := do
   IO.FS.rename temporary path
   syncParent path
 
-private def readTip (file : File) (id : UInt64) : IO Tip := do
+/-- A reader can catch both copies while a writer is changing them, if it is paused between reading them.
+So try again for a short time before deciding that they are damaged. -/
+private def readTip (file : File) (id : UInt64) (attempts : Nat := 20) : IO Tip := do
   let a := Tip.decode? id (← file.read (tipPage 0) 96)
   let b := Tip.decode? id (← file.read (tipPage 1) 96)
-  let tip ← match a, b with
-    | some a, some b => pure (if a.sequence < b.sequence then b else a)
-    | some t, none | none, some t => pure t
-    | none, none => corrupt "both copies of the current version are unreadable"
+  let tip ← match a, b, attempts with
+    | some a, some b, _ => pure (if a.sequence < b.sequence then b else a)
+    | some t, none, _ | none, some t, _ => pure t
+    | none, none, 0 => corrupt "both copies of the current version are unreadable"
+    | none, none, n + 1 =>
+      IO.sleep 1
+      return ← readTip file id n
   unless dataStart ≤ tip.length && tip.length ≤ (← file.size).toNat && tip.commit < tip.length do
     corrupt "the current version is outside the file"
   return tip

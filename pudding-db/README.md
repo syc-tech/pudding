@@ -168,6 +168,11 @@ check for conflicts, a commit loads the members of each scope that it changes.
 It also loads the base's members, unless the base has the same stored state.
 There are no named branches.
 
+Readers never wait for writers. Each server runs at most 8 commits at once, and
+lets at most 64 wait for the database's lock. Any more get `error: "busy"`, and
+should try again. A commit whose reply is lost may still have been saved, so
+check the history before you send it again.
+
 From the repository root, exercise concurrent clients, restart persistence,
 authorization, SQL and recursive Datalog with:
 
@@ -176,4 +181,5 @@ lake build pudding pudding-db storeTests fileTests
 .lake/build/bin/fileTests
 .lake/build/bin/storeTests
 lake env python3 tests/db_socket.py
+lake env python3 tests/db_stress.py
 ```
