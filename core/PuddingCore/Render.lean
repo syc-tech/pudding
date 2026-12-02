@@ -1,4 +1,5 @@
 import PuddingCore.Response
+import PuddingCore.AssetVersion
 
 namespace Pudding.Render
 
@@ -108,8 +109,15 @@ instance : ToHtml API.PageResponse where
   toHtml page :=
     "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">" ++
     "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">" ++
-    tag "title" (esc page.title) ++ "</head><body id=\"top\">" ++
-    tag "main" (String.intercalate "\n" (page.blocks.toList.map toHtml)) ++ "</body></html>\n"
+    let body := String.intercalate "\n" (page.blocks.toList.map toHtml)
+    -- Math and diagrams are drawn in the browser, from copies served with the site.
+    let scripts := if (body.splitOn "class=\"math").length > 1 || (body.splitOn "class=\"penrose\"").length > 1 then
+        let v := "?v=" ++ EditorAssets.version
+        s!"<link rel=\"stylesheet\" href=\"/_pudding/katex.min.css{v}\"><script defer src=\"/_pudding/katex.min.js{v}\"></script>" ++
+        s!"<script type=\"module\" src=\"/_pudding/page.js{v}\"></script>" ++
+        "<style>figure.penrose svg{max-width:min(100%,24rem);height:auto}</style>"
+      else ""
+    tag "title" (esc page.title) ++ scripts ++ "</head><body id=\"top\">" ++ tag "main" body ++ "</body></html>\n"
 
 instance : ToHtml Page where
   toHtml page := toHtml (API.PageResponse.ofPage page)

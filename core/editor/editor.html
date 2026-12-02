@@ -4,18 +4,20 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{notebook}} · Pudding</title>
-<link rel="stylesheet" href="/_pudding/editor.css">
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
-<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
-<script src="/_pudding/protobuf.min.js"></script>
-<script src="/_pudding/text.js"></script>
-<script defer src="/_pudding/editor.js"></script>
+<link rel="stylesheet" href="/_pudding/editor.css?v={{version}}">
+<link rel="stylesheet" href="/_pudding/katex.min.css?v={{version}}">
+<script defer src="/_pudding/katex.min.js?v={{version}}"></script>
+<script src="/_pudding/protobuf.min.js?v={{version}}"></script>
+<script src="/_pudding/text.js?v={{version}}"></script>
+<script defer src="/_pudding/editor.js?v={{version}}"></script>
 </head>
-<body data-notebook="{{notebook}}">
+<body data-notebook="{{notebook}}" data-version="{{version}}">
 <header>
   <h1>{{notebook}}</h1>
   <span id="status" role="status"></span>
+  <a href="/editor">Notebooks</a>
   <button id="compose" type="button" title="Show the first row with its named rows put in place">Compose</button>
+  <button id="publish" type="button" title="Put each top-level row on the site as a page">Publish</button>
 </header>
 <main id="outline"></main>
 <section id="preview" hidden></section>

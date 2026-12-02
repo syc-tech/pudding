@@ -1,6 +1,8 @@
 import PuddingCore.Room
 import PuddingCore.AuthHTTP
 import PuddingCore.EditorAssets
+import PuddingCore.AssetVersion
+import PuddingCore.Base64
 import Std.Sync.Mutex
 import Std.Sync.Notify
 
@@ -70,10 +72,13 @@ def assets : List (String × String × String) :=
   let mime := fun (name : String) =>
     if name.endsWith ".js" then "text/javascript" else if name.endsWith ".css" then "text/css"
     else if name.endsWith ".html" then "text/html; charset=utf-8" else "text/plain; charset=utf-8"
-  EditorAssets.files.map fun (name, body) => ((name.splitOn "/").getLast!, mime name, body)
+  EditorAssets.files.map fun (name, body) => (name, mime name, body)
+
+
+def version : String := EditorAssets.version
 
 def page (notebook : String) : String :=
-  (((assets.find? (·.1 == "editor.html")).map (·.2.2)).getD "").replace "{{notebook}}" notebook
+  ((((assets.find? (·.1 == "editor.html")).map (·.2.2)).getD "").replace "{{notebook}}" notebook).replace "{{version}}" version
 
 /-- Browsers may only post from a page this server served. -/
 def sameOrigin (req : Request Body.Stream) : Bool :=
@@ -92,7 +97,30 @@ def endpoint (root : System.FilePath) : Endpoint := fun parts req => do
   match parts.toList with
   | ["_pudding", file] =>
     let some (_, mime, body) := assets.find? (·.1 == file) | return none
-    return some (← (Response.ok.header! "Content-Type" mime).fromBytes body.toUTF8)
+    -- A versioned address never changes, so it can be kept; others are checked again each time.
+    let cache := if (req.line.uri.query.get "v").isSome then "public, max-age=31536000, immutable" else "no-cache"
+    return some (← ((Response.ok.header! "Content-Type" mime).header! "Cache-Control" cache).fromBytes body.toUTF8)
+  | ["_pudding", "fonts", file] =>
+    let some (_, body) := EditorAssets.fonts.find? (·.1 == file) | return none
+    return some (← ((Response.ok.header! "Content-Type" "font/woff2").header! "Cache-Control" "public, max-age=86400").fromBytes (Base64.decode body))
+  | ["editor"] =>
+    -- The notebooks, and a way to start one.
+    let some _ ← requestPrincipal root req
+      | return some (← Response.ok.html "<!doctype html><meta charset=\"utf-8\"><title>Notebooks</title><p><a href=\"/account\">Sign in</a> to see the notebooks.</p>")
+    let head ← PuddingDB.History.Version.current root
+    let names ← match head.log, head.commit with
+      | some log, some commit => do
+        pure <| (← PuddingDB.Repo.scopes log commit).filterMap fun s =>
+          if s.startsWith "notes/" then some (s.drop 6).toString else none
+      | _, _ => pure #[]
+    let esc := fun (s : String) => (s.replace "&" "&amp;").replace "<" "&lt;"
+    let items := String.join (names.toList.map fun n => s!"<li><a href=\"/editor/{esc n}\">{esc n}</a></li>")
+    return some (← Response.ok.html (
+      "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">" ++
+      "<title>Notebooks</title><link rel=\"stylesheet\" href=\"/_pudding/editor.css\"><main><h1>Notebooks</h1>" ++
+      (if names.isEmpty then "<p>No notebooks yet.</p>" else "<ul>" ++ items ++ "</ul>") ++
+      "<form onsubmit=\"location.href='/editor/'+encodeURIComponent(this.name.value);return false\">" ++
+      "<label>New notebook <input name=\"name\" pattern=\"[A-Za-z0-9_-]+\" required></label> <button>Open</button></form></main></html>"))
   | ["editor", notebook] =>
     unless validNotebook notebook do return some (← Response.notFound.text "No such notebook")
     return some (← Response.ok.html (page notebook))
@@ -131,6 +159,14 @@ def endpoint (root : System.FilePath) : Endpoint := fun parts req => do
       withRoom root notebook fun room => pure (Room.submit room now s, ())
       (← roomsChanged).notify
       return some (← (Response.withStatus .noContent).text "")
+    | "publish", .post =>
+      unless p.canEdit do return some (← Response.forbidden.text "Editor access required")
+      unless sameOrigin req || (header? req (.ofString! "authorization")).isSome do
+        return some (← Response.forbidden.text "Invalid request origin")
+      let pages ← withRoom root notebook fun room => pure (room, Room.pages room)
+      match ← Room.publishPages root p.user.id notebook pages with
+      | .ok _ => return some (← Response.ok.json (Lean.Json.mkObj [("pages", Lean.toJson (pages.map (·.path)))]).compress)
+      | .error e => return some (← Response.badRequest.text e)
     | "compose", .get =>
       let some row := req.line.uri.query.get "row" | return some (← Response.badRequest.text "Which row?")
       let blocks ← withRoom root notebook fun room => pure (room, Room.compose room row)

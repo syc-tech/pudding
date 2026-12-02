@@ -18,8 +18,14 @@ def localHost (req : Request Body.Stream) : Bool :=
 through an HTTPS proxy. Requests from it are trusted like requests from this machine. -/
 def publicOrigin : IO (Option String) := IO.getEnv "PUDDING_ORIGIN"
 
+/-- A comma-separated list from the environment. -/
+def envList (name : String) : IO (List String) := do
+  return ((← IO.getEnv name).getD "").splitOn "," |>.map (·.trimAscii.toString) |>.filter (!·.isEmpty)
+
 def trustedHost (req : Request Body.Stream) : IO Bool := do
   if localHost req then return true
+  -- Host names this server answers to, such as `notes.example.com` or `192.168.1.20:8080`.
+  if (← envList "PUDDING_HOSTS").contains ((header? req (.ofString! "Host")).getD "") then return true
   let some origin ← publicOrigin | return false
   let host := (header? req (.ofString! "Host")).getD ""
   return !host.isEmpty && (origin == "https://" ++ host || origin == "http://" ++ host)
@@ -83,7 +89,7 @@ private def adminCommand (j : Lean.Json) : Except String Auth.Administration := 
 
 def accountEndpoint (root : System.FilePath) : Endpoint := fun parts req => do
   let path := String.intercalate "/" parts.toList
-  unless ["account", "account/register", "api/auth/register", "account/login", "account/logout", "api/auth/token", "api/auth/users", "api/auth/me", "api/auth/logout"].contains path do return none
+  unless ["account", "account/register", "api/auth/register", "account/login", "account/logout", "api/auth/token", "api/auth/users", "api/auth/me", "api/auth/logout", "api/auth/refresh"].contains path do return none
   unless ← trustedHost req do return some (← Response.forbidden.text "Invalid host")
   if path == "account/register" && req.line.method == .get then
     return some (← (noCache Response.ok).html (registerPage none))
@@ -110,6 +116,14 @@ def accountEndpoint (root : System.FilePath) : Endpoint := fun parts req => do
     let some actor := p | return some (← (noCache Response.unauthorized).text "Sign in required")
     return some (← (noCache Response.ok).json (toJson actor.user).compress)
   unless req.line.method == .post do return some (← (Response.withStatus .methodNotAllowed).text "Use POST")
+  if path == "api/auth/refresh" then
+    let some p ← requestPrincipal root req | return some (← (noCache Response.unauthorized).text "Sign in required")
+    let some token ← Auth.refresh root p | return some (← (noCache Response.unauthorized).text "Sign in required")
+    -- A browser signed in with the cookie gets a new cookie too.
+    let out := if (header? req (.ofString! "authorization")).isSome then noCache Response.ok
+      else (noCache Response.ok).header! "Set-Cookie" (cookie token 600)
+    return some (← out.json (Lean.Json.mkObj [("access_token", token),
+      ("token_type", "Bearer"), ("expires_in", toJson (600 : Nat))]).compress)
   let browser := path.startsWith "account/"
   if browser && !(← sameOrigin req) then return some (← Response.forbidden.text "Invalid request origin")
   if path.endsWith "/logout" then
@@ -151,5 +165,22 @@ def accountEndpoint (root : System.FilePath) : Endpoint := fun parts req => do
       return some (← (((noCache (Response.withStatus .seeOther)).header! "Set-Cookie" (cookie token 600)).header! "Location" "/account").text "")
     return some (← (noCache Response.ok).json (Lean.Json.mkObj [("access_token", token),
       ("token_type", "Bearer"), ("expires_in", toJson (600 : Nat)), ("user", toJson u)]).compress)
+
+/-- Let pages served from other origins call the API with bearer tokens. The allowed origins are listed in
+`PUDDING_CORS_ORIGINS`, such as `https://app.example.com`. Cookies are never sent across origins, so those
+pages must sign in with `POST /api/auth/token` and send `Authorization: Bearer …`. -/
+def withCors (endpoint : Endpoint) : Endpoint := fun parts req => do
+  let origin := header? req (.ofString! "origin")
+  let origins ← envList "PUDDING_CORS_ORIGINS"
+  let allowed := origin.any origins.contains
+  if parts[0]? != some "api" || !allowed then return ← endpoint parts req
+  let o := origin.getD ""
+  if req.line.method == .options then
+    let b := ((((Response.withStatus .noContent).header! "Access-Control-Allow-Origin" o).header! "Vary" "Origin").header!
+      "Access-Control-Allow-Methods" "GET, POST, OPTIONS").header! "Access-Control-Allow-Headers" "Authorization, Content-Type"
+    return some (← (b.header! "Access-Control-Max-Age" "600").text "")
+  let some r ← endpoint parts req | return none
+  let headers := (r.line.headers.insert! "Access-Control-Allow-Origin" o).insert! "Vary" "Origin"
+  return some { r with line := { r.line with headers } }
 
 end Pudding.Web

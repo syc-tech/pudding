@@ -426,8 +426,15 @@ users. Each row is Markdown with `$math$`, `[[name]]` for a named child row and
 ` ```penrose ` diagrams. Enter adds a row, Tab and Shift+Tab indent and
 outdent, clicking a row's bullet names it, and typing `/` in an empty row
 lists the kinds of block, taken from the schema the server sends. **Compose**
-shows the first row with its named rows in place. Math is typeset with KaTeX
-and diagrams are drawn with Penrose, both loaded from jsDelivr.
+shows the first row with its named rows in place, and **Publish** puts each
+top-level row on the site as a page at `NOTEBOOK/NAME.html`. `/editor` lists
+the notebooks. Math is typeset with KaTeX and diagrams are drawn with Penrose.
+Both are built into the program, with KaTeX's fonts, so neither the editor nor
+published pages load anything from another site, and `pudding render` copies
+them next to the pages. Their addresses carry a version, so browsers keep them
+until they change. `core/editor/vendor` holds these copies and their licenses;
+`penrose.js` is `@penrose/core` 3.0.0 bundled with esbuild, with
+`PACKAGE_VERSION` defined for MathJax.
 
 Several people can edit at once, even within one row. The browser streams
 events from `GET /api/editor/NOTEBOOK/events` and sends changes to
@@ -440,9 +447,19 @@ layout keeps its exact Markdown. Readers can watch; editors can change.
 `core/editor/text.js` is the browser's copy of the character merging, and
 `lake exe roomTests` checks that it gives the same text as the Lean version.
 `node tests/editor_http.mjs .lake/build/bin/pudding` runs two browsers against
-a real server. To serve other machines, put an HTTPS proxy in front, and set
-`PUDDING_HOST=0.0.0.0` and `PUDDING_ORIGIN=https://your.host`; sign-in cookies
-are only sent over HTTPS.
+a real server.
+
+To serve other machines, set `PUDDING_HOST=0.0.0.0`, and list the names the
+server is reached by in `PUDDING_HOSTS`, such as `notes.example.com`. Browsers
+only send the sign-in cookie over HTTPS, so pages served by Pudding itself need
+an HTTPS proxy (then set `PUDDING_ORIGIN=https://notes.example.com`). An
+application served from somewhere else can instead sign in with
+`POST /api/auth/token`, which returns a JWT valid for ten minutes, send it as
+`Authorization: Bearer …`, and renew it with `POST /api/auth/refresh`. List its
+origin in `PUDDING_CORS_ORIGINS` so browsers let it call the API. The editor
+page can run elsewhere too: give its `<body>` a `data-api` address and put the
+token in `sessionStorage` as `puddingToken`. Over plain HTTP anyone on the
+network can read a token, so use HTTPS beyond a trusted network.
 
 ## Register a site module
 

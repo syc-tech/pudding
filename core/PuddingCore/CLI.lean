@@ -21,7 +21,7 @@ def Pudding.runCLI (args : List String) (registry : Plugins.Registry names) : IO
     let endpoints : Web.Endpoint := fun parts req => do
       if let some reply ← Pudding.Editor.endpoint root parts req then return some reply
       Web.pluginEndpoints root registry parts req
-    Pudding.Web.serve root (Pudding.readResponse root) port.toUInt16 endpoints
+    Pudding.Web.serve root (Pudding.readResponse root) port.toUInt16 (Web.withCors endpoints)
   | "user" :: cmd => Pudding.Auth.manage root cmd
   | ["render"] =>
     let count ← Pudding.buildSite root

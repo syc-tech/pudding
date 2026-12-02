@@ -34,21 +34,47 @@ extern_lib puddingfile pkg := do
 lean_lib PuddingDB where
   srcDir := "pudding-db"
 
-/-- The editor's files, written into `PuddingCore/EditorAssets.lean` as strings. The server serves them
-from there, and because that module's text changes whenever a file does, Lake rebuilds it. -/
+/-- Base64, so binary files such as fonts can be written into a Lean string. -/
+def base64 (bytes : ByteArray) : String := Id.run do
+  let table := "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".toList.toArray
+  let mut out := ""
+  let mut i := 0
+  while i < bytes.size do
+    let b0 := bytes[i]!.toNat
+    let b1 := if i + 1 < bytes.size then bytes[i + 1]!.toNat else 0
+    let b2 := if i + 2 < bytes.size then bytes[i + 2]!.toNat else 0
+    let n := b0 * 65536 + b1 * 256 + b2
+    out := out.push table[n / 262144 % 64]! |>.push table[n / 4096 % 64]!
+    out := out.push (if i + 1 < bytes.size then table[n / 64 % 64]! else '=')
+    out := out.push (if i + 2 < bytes.size then table[n % 64]! else '=')
+    i := i + 3
+  return out
+
+/-- The editor's files, written into `PuddingCore/EditorAssets.lean`: text files as strings, and fonts as
+base64. The server serves them from there, so it needs no network, and because that module's text changes
+whenever a file does, Lake rebuilds it. -/
 target editorAssets pkg : FilePath := do
-  let names : Array String := #["editor.js", "text.js", "editor.css", "editor.html", "vendor/protobuf.min.js"]
   let dir : FilePath := pkg.dir / "core" / "editor"
+  let names : Array String := #["editor.js", "text.js", "page.js", "editor.css", "editor.html",
+    "vendor/protobuf.min.js", "vendor/katex.min.js", "vendor/katex.min.css", "vendor/penrose.js"]
+  let fonts ← (dir / "vendor" / "fonts").readDir
+  let fontNames : Array String := (fonts.filter (·.fileName.endsWith ".woff2")).map (·.fileName) |>.qsort (· < ·)
   let paths : Array FilePath := names.map fun (n : String) => dir.join (System.FilePath.mk n)
+  let fontPaths : Array FilePath := fontNames.map fun (n : String) => dir / "vendor" / "fonts" / n
   let inputs ← paths.mapM fun p => inputTextFile p
+  let fontInputs ← fontPaths.mapM fun p => inputBinFile p
   let proto ← inputTextFile (pkg.dir / "core" / "protocol" / "editor.proto")
   let out := pkg.dir / "core" / "PuddingCore" / "EditorAssets.lean"
-  (Job.collectArray (inputs.push proto)).mapM fun _ => do
+  (Job.collectArray (inputs.push proto ++ fontInputs)).mapM fun _ => do
     let mut text := "/-! Written by the lakefile from `core/editor` and `core/protocol/editor.proto`. Do not edit. -/\n\n" ++
       "namespace Pudding.EditorAssets\n\ndef files : List (String × String) := [\n"
     for (n, p) in names.zip paths do
-      text := text ++ s!"  ({n.quote}, {(← IO.FS.readFile p).quote}),\n"
-    text := text ++ s!"  (\"editor.proto\", {(← IO.FS.readFile (pkg.dir / "core" / "protocol" / "editor.proto")).quote})]\n\nend Pudding.EditorAssets\n"
+      text := text ++ s!"  ({((n.splitOn "/").getLast!).quote}, {(← IO.FS.readFile p).quote}),\n"
+    text := text ++ s!"  (\"editor.proto\", {(← IO.FS.readFile (pkg.dir / "core" / "protocol" / "editor.proto")).quote})]\n\n"
+    text := text ++ "/-- Fonts, as base64. -/\ndef fonts : List (String × String) := [\n"
+    for (n, p) in fontNames.zip fontPaths do
+      text := text ++ s!"  ({n.quote}, {(base64 (← IO.FS.readBinFile p)).quote}),\n"
+    text := text ++ "]\n\nend Pudding.EditorAssets\n"
     let old ← if ← out.pathExists then IO.FS.readFile out else pure ""
     unless old == text do IO.FS.writeFile out text
     return out

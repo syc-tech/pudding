@@ -194,4 +194,28 @@ def compose (room : Room) (id : String) : Array Block :=
   let rows : Outline.Rows := ⟨Std.TreeMap.ofList (room.rows.toList.map fun (k, r) => (k, r.row))⟩
   rows.compose id
 
+/-- The notebook as site pages: each top-level row, composed, at `NOTEBOOK/NAME.html`, or its id if it has
+no name. The title is the first heading, or else the row's name. -/
+def pages (room : Room) : Array Page :=
+  let top := room.rows.toArray.filter (·.2.parent.isEmpty) |>.qsort (fun a b => Outline.before (a.1, a.2.row) (b.1, b.2.row))
+  top.map fun (id, r) =>
+    let blocks := compose room id
+    let title := (blocks.findSome? fun | .heading _ xs => some (String.join (xs.toList.map Inline.plain)) | _ => none).getD
+      (r.name.getD id)
+    ⟨room.notebook ++ "/" ++ r.name.getD id ++ ".html", title, blocks⟩
+
+/-- Replace the notebook's pages on the site with these, in one commit. Pages under `NOTEBOOK/` belong
+to the notebook; no other page is changed. -/
+def publishPages (root : System.FilePath) (author notebook : String) (pages : Array Page) : IO (Except String String) := do
+  for page in pages do
+    if let .error e := page.checkedPath then return .error e
+  let head ← Version.current root
+  let state ← head.state (· == publicScope)
+  let old := (state.query Page publicScope).toOption.getD #[]
+  let remove := (old.filter (·.path.startsWith (notebook ++ "/"))).map encode
+  let tx : Transaction := { base := head.id, «message» := s!"Publish {notebook}", changes := #[⟨publicScope, pages.map encode, remove⟩] }
+  match ← publish root author tx with
+  | .ok id => return .ok id
+  | .error e => return .error s!"{repr e}"
+
 end Pudding.Room

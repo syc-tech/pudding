@@ -5,11 +5,30 @@
 
 const { Text, between, compareRanks } = window.PuddingText;
 const notebook = document.body.dataset.notebook;
-const api = `/api/editor/${encodeURIComponent(notebook)}`;
+// The server, if this page is served from somewhere else. Pages on other origins cannot use the sign-in
+// cookie, so they keep a bearer token from `POST /api/auth/token` in sessionStorage instead.
+const server = document.body.dataset.api || "";
+const api = `${server}/api/editor/${encodeURIComponent(notebook)}`;
+let token = null;
+try { token = sessionStorage.getItem("puddingToken"); } catch (_) { /* no storage */ }
+const auth = () => token ? { headers: { Authorization: "Bearer " + token } } : { credentials: "same-origin" };
+const withAuth = (init = {}) => {
+  const a = auth();
+  return { ...init, ...(a.credentials ? { credentials: a.credentials } : {}), headers: { ...(init.headers || {}), ...(a.headers || {}) } };
+};
+
+// A sign-in lasts ten minutes, so renew it while the page is open.
+setInterval(async () => {
+  const r = await fetch(server + "/api/auth/refresh", withAuth({ method: "POST" }));
+  if (r.ok && token) {
+    token = (await r.json()).access_token;
+    try { sessionStorage.setItem("puddingToken", token); } catch (_) { /* no storage */ }
+  }
+}, 5 * 60 * 1000);
 const outline = document.getElementById("outline");
 const statusLine = document.getElementById("status");
 
-let Event, Submit, Composed;
+let EventMessage, SubmitMessage, ComposedMessage;
 let site = 0;
 let seq = 0;
 let rows = new Map();      // id -> { place, text: Text, blocks, element }
@@ -146,10 +165,12 @@ function diagram(substance, variation, env) {
   if (!env.domain || !env.style) return figure;
   (async () => {
     try {
-      penrose = penrose || await import("https://cdn.jsdelivr.net/npm/@penrose/core@3.0.0/+esm");
-      const svg = await penrose.diagram({ substance, style: env.style, domain: env.domain, variation: variation || "pudding" },
-        document.createElement("div"), async () => undefined);
-      figure.replaceChildren(svg);
+      penrose = penrose || await import(server + "/_pudding/penrose.js?v=" + document.body.dataset.version);
+      // Penrose draws into the element it is given.
+      const drawing = document.createElement("div");
+      await penrose.diagram({ substance, style: env.style, domain: env.domain, variation: variation || "pudding" },
+        drawing, async () => undefined);
+      figure.replaceChildren(drawing);
     } catch (e) { figure.title = "The diagram could not be drawn: " + e; }
   })();
   return figure;
@@ -372,13 +393,12 @@ async function flush() {
   flushTimer = null;
   if (!pending.length && !presenceNow) return;
   seq += 1;
-  const message = Submit.create({ site, seq, changes: pending, presence: presenceNow });
+  const message = SubmitMessage.create({ site, seq, changes: pending, presence: presenceNow });
   pending = [];
   presenceNow = null;
-  const response = await fetch(api + "/submit", {
-    method: "POST", credentials: "same-origin",
-    headers: { "Content-Type": "application/x-protobuf" }, body: Submit.encode(message).finish(),
-  });
+  const response = await fetch(api + "/submit", withAuth({
+    method: "POST", headers: { "Content-Type": "application/x-protobuf" }, body: SubmitMessage.encode(message).finish(),
+  }));
   if (!response.ok) say("Not saved: " + await response.text(), true);
 }
 
@@ -449,7 +469,7 @@ function removeBelow(id) {
 let stream = null;
 async function connect() {
   say("Connecting…");
-  const response = await fetch(api + "/events", { credentials: "same-origin" });
+  const response = await fetch(api + "/events", withAuth());
   if (response.status === 401) {
     say("Sign in to edit.", true);
     outline.replaceChildren(el("p", {}, el("a", { href: "/account" }, "Sign in")));
@@ -473,7 +493,7 @@ async function connect() {
       if (buffer.length < i + length) break;
       const bytes = buffer.slice(i, i + length);
       buffer = buffer.slice(i + length);
-      if (length > 0) apply(Event.toObject(Event.decode(bytes), { longs: Number, defaults: false, arrays: true }));
+      if (length > 0) apply(EventMessage.toObject(EventMessage.decode(bytes), { longs: Number, defaults: false, arrays: true }));
     }
   }
   say("Reconnecting…", true);
@@ -485,18 +505,26 @@ function reconnect() { if (stream) stream.cancel(); }
 document.getElementById("compose").addEventListener("click", async () => {
   const first = childrenOf("")[0];
   if (!first) return;
-  const response = await fetch(api + "/compose?row=" + encodeURIComponent(first[0]), { credentials: "same-origin" });
-  const composed = Composed.toObject(Composed.decode(new Uint8Array(await response.arrayBuffer())), { arrays: true });
+  const response = await fetch(api + "/compose?row=" + encodeURIComponent(first[0]), withAuth());
+  const composed = ComposedMessage.toObject(ComposedMessage.decode(new Uint8Array(await response.arrayBuffer())), { arrays: true });
   const preview = document.getElementById("preview");
   preview.replaceChildren(...blocks(composed.blocks, definitions(first[0])));
   preview.hidden = false;
 });
 
+document.getElementById("publish").addEventListener("click", async () => {
+  await flush();
+  const response = await fetch(api + "/publish", withAuth({ method: "POST" }));
+  if (!response.ok) { say("Not published: " + await response.text(), true); return; }
+  const { pages } = await response.json();
+  say(`Published ${pages.length} page${pages.length === 1 ? "" : "s"}: ` + pages.map(p => "/" + p).join(", "));
+});
+
 (async () => {
-  const proto = await (await fetch("/_pudding/editor.proto")).text();
+  const proto = await (await fetch(server + "/_pudding/editor.proto")).text();
   const root = protobuf.parse(proto).root;
-  Event = root.lookupType("pudding.editor.Event");
-  Submit = root.lookupType("pudding.editor.Submit");
-  Composed = root.lookupType("pudding.editor.Composed");
+  EventMessage = root.lookupType("pudding.editor.Event");
+  SubmitMessage = root.lookupType("pudding.editor.Submit");
+  ComposedMessage = root.lookupType("pudding.editor.Composed");
   connect();
 })();

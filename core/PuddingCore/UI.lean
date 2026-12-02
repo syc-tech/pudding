@@ -1,4 +1,6 @@
 import PuddingCore.Render
+import PuddingCore.EditorAssets
+import PuddingCore.Base64
 
 namespace Pudding.UI
 
@@ -27,6 +29,13 @@ def publish (root : System.FilePath) (response : API.SiteResponse) : IO Nat := d
       let file ← IO.FS.Handle.mk path .writeNew
       file.putStr (toHtml page)
     Render.copyStatic (root / "static") generated
+    -- What published pages use to draw math and diagrams, so the site needs no network.
+    let assets := generated / "_pudding"
+    IO.FS.createDirAll (assets / "fonts")
+    for (name, body) in EditorAssets.files do
+      if ["katex.min.js", "katex.min.css", "page.js", "penrose.js"].contains name then
+        IO.FS.writeFile (assets / name) body
+    for (name, body) in EditorAssets.fonts do IO.FS.writeBinFile (assets / "fonts" / name) (Base64.decode body)
     if ← output.pathExists then IO.FS.rename output previous
     try
       IO.FS.rename generated output

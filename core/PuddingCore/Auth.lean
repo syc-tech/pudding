@@ -230,6 +230,23 @@ def logout (root : System.FilePath) (p : Principal) : IO Unit := withSiteWriter 
 
 def Principal.canEdit (p : Principal) := p.user.role != .reader
 
+/-- Exchange a valid token for a new one that lasts another ten minutes. The old one stops working, so a
+client that keeps refreshing stays signed in without its password. -/
+def refresh (root : System.FilePath) (p : Principal) : IO (Option String) := withSiteWriter root do
+  let s ← load root
+  let now := (← Std.Time.Timestamp.now).toSecondsSinceUnixEpoch.toInt
+  unless s.sessions.any (fun v => v.id == p.session && v.expires > now) do return none
+  unless s.accounts.any (fun a => a.user.id == p.user.id && a.user.enabled) do return none
+  let sid := encodeString (← randomBytes 24)
+  let expires := now + 600
+  let payload := Lean.Json.mkObj [("iss", "pudding-host"), ("aud", "pudding-api"),
+    ("sub", toJson p.user.id), ("jti", toJson sid), ("iat", toJson now), ("exp", toJson expires)]
+  let .ok token := Jose.Pure.token .hs256 (.oct (← key root))
+      "{\"alg\":\"HS256\",\"typ\":\"at+jwt\"}" payload.compress | throw (IO.userError "JWT signing failed")
+  let sessions := s.sessions.filter (fun v => v.expires > now && v.id != p.session)
+  save root { s with sessions := sessions.push ⟨sid, p.user.id, expires⟩ }
+  return some token
+
 inductive Administration where
   | list
   | add (login : String) (role : Role) (password : String)

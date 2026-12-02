@@ -4,6 +4,7 @@
 @media (prefers-color-scheme: dark) {
   :root { --text: #ececf1; --muted: #9a9aa3; --line: #2f2f36; --accent: #8aa8ff; --bg: #16161a; --tint: #1f2130; --bad: #ff8a80; }
 }
+a { color: var(--accent); }
 body { margin: 0; font: 16px/1.5 system-ui, sans-serif; color: var(--text); background: var(--bg); }
 header { display: flex; gap: 1rem; align-items: baseline; padding: 1rem 1.25rem; border-bottom: 1px solid var(--line); }
 header h1 { font-size: 1.2rem; margin: 0; }
@@ -30,6 +31,7 @@ textarea.editing { width: 100%; box-sizing: border-box; font: 15px/1.5 ui-monosp
 .hole::before { content: "⟦"; } .hole::after { content: "⟧"; }
 .define, .generic { color: var(--muted); font-size: .85rem; }
 .generic .field { margin-left: .4rem; }
+.diagram svg { max-width: min(100%, 24rem); height: auto; }
 pre { background: var(--tint); padding: .5rem; border-radius: 6px; overflow-x: auto; }
 .math.display { display: block; text-align: center; }
 .menu { display: flex; flex-wrap: wrap; gap: .3rem; margin-top: .3rem; }

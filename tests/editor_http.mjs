@@ -30,7 +30,8 @@ for (const [login, role] of [["ada", "editor"], ["bo", "editor"], ["cy", "reader
 }
 
 async function start() {
-  server = spawn(exe, [], { cwd: site, env: { ...process.env, PUDDING_PORT: String(port) }, stdio: "ignore" });
+  server = spawn(exe, [], { cwd: site, stdio: "ignore",
+    env: { ...process.env, PUDDING_PORT: String(port), PUDDING_CORS_ORIGINS: "https://app.example" } });
   for (let i = 0; i < 100; i++) {
     try { await fetch(base + "/_pudding/editor.css"); return; } catch { await sleep(100); }
   }
@@ -132,7 +133,37 @@ const served = await (await fetch(base + "/_pudding/editor.js")).text();
 if (served !== (await import("node:fs")).readFileSync(join(here, "..", "core", "editor", "editor.js"), "utf8")) fail("editor.js is out of date in the build");
 const page = await (await fetch(base + "/editor/ideas")).text();
 if (!page.includes('data-notebook="ideas"')) fail("the editor page");
+// Publishing puts the notebook's top-level row on the site, with math drawn from local copies.
+r = await fetch(base + "/api/editor/ideas/publish", { method: "POST", headers: later.auth });
+if (!r.ok) fail(`publish: ${r.status} ${await r.text()}`);
+const { pages } = await r.json();
+if (JSON.stringify(pages) !== '["ideas/r1.html"]') fail(`published: ${JSON.stringify(pages)}`);
+const published = await (await fetch(base + "/ideas/r1.html")).text();
+if (!published.includes('class="math"') || !published.includes("/_pudding/page.js")) fail("published page");
+// Nothing comes from another site: KaTeX, its fonts and Penrose are served from here.
+for (const html of [page, published]) if (/https?:\/\//.test(html.replace(/<a [^>]*>/g, ""))) fail("a page loads something from another site");
+const css = await (await fetch(base + "/_pudding/katex.min.css")).text();
+const font = css.match(/\/_pudding\/fonts\/([A-Za-z0-9_-]+\.woff2)/)[1];
+r = await fetch(base + "/_pudding/fonts/" + font);
+const want = (await import("node:fs")).readFileSync(join(here, "..", "core", "editor", "vendor", "fonts", font));
+if (r.headers.get("content-type") !== "font/woff2" || Buffer.compare(Buffer.from(await r.arrayBuffer()), want) !== 0) fail("font");
+for (const f of ["katex.min.js", "penrose.js", "page.js"]) if (!(await fetch(base + "/_pudding/" + f)).ok) fail(f);
+// A token can be exchanged for a new one; the old one then stops working.
+r = await fetch(base + "/api/auth/refresh", { method: "POST", headers: later.auth });
+if (!r.ok) fail(`refresh: ${r.status}`);
+const fresh = { Authorization: "Bearer " + (await r.json()).access_token };
+if ((await fetch(base + "/api/auth/me", { headers: fresh })).status !== 200) fail("the new token");
+if ((await fetch(base + "/api/auth/me", { headers: later.auth })).status !== 401) fail("the old token still works");
+// Pages on an allowed origin may call the API with a bearer token; others may not.
+r = await fetch(base + "/api/auth/me", { method: "OPTIONS", headers: { Origin: "https://app.example",
+  "Access-Control-Request-Method": "GET", "Access-Control-Request-Headers": "authorization" } });
+if (r.status !== 204 || r.headers.get("access-control-allow-origin") !== "https://app.example") fail("preflight");
+r = await fetch(base + "/api/auth/me", { headers: { ...fresh, Origin: "https://app.example" } });
+if (r.headers.get("access-control-allow-origin") !== "https://app.example") fail("cors");
+r = await fetch(base + "/api/auth/me", { headers: { ...fresh, Origin: "https://evil.example" } });
+if (r.headers.get("access-control-allow-origin")) fail("cors for another origin");
 later.cancel();
 cleanup();
-console.log("editor over HTTP: two browsers converged, edits saved, a restart kept them, access was checked");
+console.log("editor over HTTP: two browsers converged, edits saved, a restart kept them, access was checked, " +
+  "a page was published with local math, tokens refresh, and CORS allows only the listed origin");
 process.exit(0);
