@@ -1,0 +1,91 @@
+import PuddingCore
+open Pudding Pudding.Outline
+
+private def check (ok : Bool) (message : String) : IO Unit :=
+  unless ok do throw (IO.userError message)
+
+private def parse (s : String) : IO (Array Block) := IO.ofExcept (Markdown.parseRow s)
+
+private def row (parent : String) (rank : List Nat) (name : Option String) (source : String) : IO Row := do
+  return ⟨parent, rank, name, ← parse source⟩
+
+private def outline (rows : List (String × Row)) : Rows := ⟨Std.TreeMap.ofList rows⟩
+
+private def parsing : IO Unit := do
+  check ((← parse "Area $\\pi r^2$ of [[shape]].") == #[.paragraph #[.text "Area ", .math false "" "\\pi r^2",
+    .text " of ", .hole "shape", .text "."]]) "math and holes in text"
+  check ((← parse "[[proof]]") == #[.hole "proof"]) "a hole on its own line"
+  check ((← parse "$$e^{i\\pi} = -1$$") == #[.paragraph #[.math true "" "e^{i\\pi} = -1"]]) "display math"
+  let escaped ← parse "\\[\\[shape]] and \\$5"
+  check (escaped == #[.paragraph #[.text "[[shape]] and $5"]]) s!"escapes: {Lean.toJson escaped}"
+  check ((← parse "```penrose variation=Kite\nSet A\n```") == #[.diagram "" "" "Set A\n" "Kite"]) "diagram"
+  check ((← parse "```latex-macros\n\\newcommand{\\R}{\\mathbb R}\n```") ==
+    #[.define (.macros "\\newcommand{\\R}{\\mathbb R}\n")]) "macros"
+  check ((← parse "```penrose-style\ncanvas {}\n```") == #[.define (.style "canvas {}\n")]) "style"
+  check ((Markdown.parseRow "[[two words]]").toOption.isNone) "names cannot have spaces"
+  check ((Markdown.parseRow "[[shape|label]]").toOption.isNone) "holes have no label"
+  -- Pages do not use the outline extensions.
+  let page ← IO.ofExcept (Markdown.importPage "a.md" "Costs $5 and $6. ```penrose\n```" "A")
+  check (page.blocks.all fun | .paragraph xs => xs.all (fun | .math .. => false | _ => true) | _ => true)
+    "pages keep dollar signs as text"
+
+/-- Writing a row's blocks as Markdown and reading them back gives the same blocks. -/
+private def roundTrip : IO Unit := do
+  for source in ["Area $\\pi r^2$ of [[shape]].", "[[proof]]", "$$x$$", "```penrose variation=Kite\nSet A\n```",
+      "```latex-macros\n\\def\\R{\\mathbb R}\n```", "- [[a]]\n- *b* $c$", "Price: \\$5, \\[\\[not a hole]]"] do
+    let blocks ← parse source
+    let page : Page := ⟨"x.html", "x", blocks⟩
+    check ((← parse (Markdown.exportPage page)) == blocks) s!"round trip of {source}"
+
+private def composing : IO Unit := do
+  let rows := outline [
+    ("root", ← row "" [1] none "```latex-macros\n\\def\\R{\\mathbb R}\n```\n\n```penrose-domain\ntype Set\n```\n\nClaim: [[stmt]]\n\n[[proof]]\n\n[[gone]]"),
+    ("s", ← row "root" [1] (some "stmt") "every $x \\in \\R$ is fine"),
+    ("p", ← row "root" [2] (some "proof") "# Proof\n\nBy [[step]]."),
+    ("q", ← row "p" [1] (some "step") "- not a paragraph"),
+    ("n2", ← row "root" [4] none "second note"),
+    ("n1", ← row "root" [3] none "```penrose\nSet A\n```"),
+    ("loop", ← row "loop" [1] (some "self") "[[self]]")]
+  let macros := "\\def\\R{\\mathbb R}\n"
+  let expected : Array Block := #[
+    .paragraph #[.text "Claim: ", .text "every ", .math false macros "x \\in \\R", .text " is fine"],
+    .heading 1 #[.text "Proof"],
+    .paragraph #[.text "By ", .hole "step", .text "."],
+    .list none true #[⟨none, #[.list none true #[⟨none, #[.paragraph #[.text "not a paragraph"]]⟩]]⟩],
+    .hole "gone",
+    .list none true #[⟨none, #[.diagram "type Set\n" "" "Set A\n" ""]⟩, ⟨none, #[.paragraph #[.text "second note"]]⟩]]
+  check (rows.compose "root" == expected) s!"composition: {Lean.toJson (rows.compose "root")}"
+  check (rows.compose "loop" == #[.hole "self"]) "a row cannot contain itself"
+  check (rows.compose "missing" == #[]) "a missing row is empty"
+  let html := String.join ((rows.compose "root").toList.map toHtml)
+  check ((html.splitOn "class=\"math\" data-macros=").length == 2) "math keeps its macros in HTML"
+  check ((html.splitOn "<figure class=\"penrose\" data-domain=\"type Set\n\"").length == 2) "diagram"
+
+/-- Ranks made by inserting anywhere stay in order. -/
+private def ranks : IO Unit := do
+  let mut order : Array (List Nat) := #[]
+  let mut seed := 7
+  for _ in [0:2000] do
+    seed := (seed * 1103515245 + 12345) % 2147483648
+    let i := seed % (order.size + 1)
+    let lo := if i == 0 then [] else order[i - 1]!
+    let hi := order[i]?
+    order := order.insertIdx! i (Rank.between lo hi)
+  for i in [1:order.size] do
+    check (order[i - 1]! < order[i]!) "ranks stay in order"
+  check (order.all fun r => r.getLast? != some 0 && !r.isEmpty) "ranks leave room before them"
+
+private def storing : IO Unit := do
+  let r ← row "root" [3, 1] (some "x") "Hi $y$ and [[z]]\n\n```penrose\nSet A\n```"
+  let db ← IO.ofExcept (PuddingDB.Store.empty.insert r)
+  check ((← IO.ofExcept (db.query Row)) == #[r]) "rows are stored and read back"
+  let blocks ← IO.ofExcept (db.query Block)
+  check (blocks.contains (.diagram "" "" "Set A\n" "")) "queries find blocks nested in rows"
+
+def main : IO Unit := do
+  parsing
+  roundTrip
+  composing
+  ranks
+  storing
+  IO.println "outline tests passed"

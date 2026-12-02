@@ -13,11 +13,22 @@ inductive Inline where
   | strike (children : Array Inline)
   | link (url title : String) (children : Array Inline)
   | image (url title : String) (alt : Array Inline)
+  /-- LaTeX. `macros` holds the definitions in force here; it is empty until the outline fills it. -/
+  | math (display : Bool) (macros tex : String)
+  /-- Written `[[name]]`. Composing an outline puts the child row with this name here. -/
+  | hole (name : String)
   deriving Inhabited, BEq, Lean.ToJson, Lean.FromJson, PuddingDB.Encode, PuddingDB.Decode
 
 structure Item (α : Type) where
   checked : Option Bool
   blocks : Array α
+  deriving Inhabited, BEq, Lean.ToJson, Lean.FromJson, PuddingDB.Encode, PuddingDB.Decode
+
+/-- Definitions that apply to the row that contains them and to every row below it. -/
+inductive Def where
+  | macros (tex : String)
+  | domain (penrose : String)
+  | style (penrose : String)
   deriving Inhabited, BEq, Lean.ToJson, Lean.FromJson, PuddingDB.Encode, PuddingDB.Decode
 
 inductive Block where
@@ -28,6 +39,11 @@ inductive Block where
   | quote (blocks : Array Block)
   | list (start : Option Nat) (tight : Bool) (items : Array (Item Block))
   | table (header : Array (Array Inline)) (rows : Array (Array (Array Inline)))
+  /-- A Penrose diagram. Domain and style are empty until the outline fills them from its definitions. -/
+  | diagram (domain style substance variation : String)
+  | define (definition : Def)
+  /-- A paragraph that holds only `[[name]]`. Composing an outline puts the child's blocks here. -/
+  | hole (name : String)
   deriving Inhabited, BEq, Lean.ToJson, Lean.FromJson, PuddingDB.Encode, PuddingDB.Decode
 
 structure Page where
@@ -47,7 +63,8 @@ def checkedRoute (route : String) : Except String System.FilePath := do
 def Page.checkedPath (page : Page) := checkedRoute page.path
 
 partial def Inline.plain : Inline → String
-  | .text s | .entity s | .code s => s
+  | .text s | .entity s | .code s | .math _ _ s => s
+  | .hole name => "[[" ++ name ++ "]]"
   | .hardBreak | .softBreak => " "
   | .strong xs | .emphasis xs | .strike xs | .link _ _ xs | .image _ _ xs =>
     String.join (xs.toList.map Inline.plain)

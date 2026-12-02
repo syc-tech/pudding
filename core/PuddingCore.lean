@@ -5,6 +5,7 @@ import PuddingDB.Socket
 import PuddingCore.Api
 import PuddingCore.UI
 import PuddingCore.Markdown
+import PuddingCore.Outline
 import PuddingCore.Templates
 
 namespace Pudding

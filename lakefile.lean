@@ -47,6 +47,10 @@ lean_exe storeTests where
   root := `StoreTests
   srcDir := "tests"
 
+lean_exe outlineTests where
+  root := `OutlineTests
+  srcDir := "tests"
+
 lean_exe pudding where
   root := `PuddingMain
   srcDir := "core"

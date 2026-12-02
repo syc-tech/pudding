@@ -158,6 +158,7 @@ Lean proves these facts, using only its standard axioms:
 | `Tree.Holds.hash`, `Tree.rootHash_perm` | A tree's hash depends only on its contents, not on their order or on earlier changes. |
 | `Tree.reads_find?`, `Tree.reads_entries` | Finding a key and listing a tree always succeed. They give the right entries. |
 | `Record.decode_encode` | Decoding an encoded record gives it back exactly, whatever bytes are around it. |
+| `Rank.between_some`, `Rank.between_none` | A new row's position always fits strictly between its neighbours, and leaves room before it. |
 | `Record.decode_part` | Decoding only the start of a record either fails, so the log reads more, or gives the right record. |
 | `Repo.commit_exact` | If a commit succeeds, its state is exactly the old one with the requested changes (`State.after`), and every change was allowed (`State.Allows`). Reading the commit gives exactly its details. The version it started from still means the same. All of this holds whatever is stored later. |
 | `Repo.reads_members`, `reads_hasMember`, `reads_pointer`, `reads_pointers`, `reads_objects` | Reading a version always succeeds. It gives exactly its members, pointers, layouts and objects. |
@@ -296,6 +297,24 @@ and YAML configuration are source-level details. On import, the first level-one
 heading supplies the page title, followed by the YAML site title or source path.
 An independently assigned HTML title is page metadata and has no field in the
 plain Markdown export.
+
+## Outlines
+
+The editor (in progress) stores a document as an outline of rows. Each row is
+Markdown, kept under its own pointer, so edits to different rows merge. Rows
+also allow:
+
+| Syntax | Meaning |
+| --- | --- |
+| `$x^2$`, `$$x^2$$` | LaTeX, typeset in the browser. |
+| `[[name]]` | The child row with this name goes here. On its own line it can be any blocks. In a line of text it must be paragraphs, or it is listed below the row instead. |
+| ` ```penrose ` | A Penrose diagram's substance. Add `variation=Word` to keep the same layout. |
+| ` ```latex-macros `, ` ```penrose-domain `, ` ```penrose-style ` | Definitions for this row and every row below it. |
+
+`Outline.Rows.compose` puts each named child where its name appears and lists
+the other children after the row, in order. A row cannot contain itself, and a
+name with no child stays visible as `[[name]]`. Pages imported from Markdown
+files do not use these extensions, so a dollar sign there is still text.
 
 ## Register a site module
 

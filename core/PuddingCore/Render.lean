@@ -55,6 +55,11 @@ private partial def inlineHtml : Inline → String
   | .link url title xs => if !safeUrl url then body xs else "<a" ++ attr "href" url ++ titleAttr title ++ ">" ++ body xs ++ "</a>"
   | .image url title xs =>
     if !safeUrl url then esc (String.join (xs.toList.map Inline.plain)) else "<img" ++ attr "src" url ++ attr "alt" (String.join (xs.toList.map Inline.plain)) ++ titleAttr title ++ ">"
+  -- The browser typesets math. Without script, the LaTeX source stays readable.
+  | .math display macros tex =>
+    "<span" ++ attr "class" (if display then "math display" else "math") ++
+      (if macros.isEmpty then "" else attr "data-macros" macros) ++ ">" ++ esc tex ++ "</span>"
+  | .hole name => "<span class=\"missing\">" ++ esc ("[[" ++ name ++ "]]") ++ "</span>"
 where
   body (xs : Array Inline) := String.join (xs.toList.map inlineHtml)
   titleAttr s := if s.isEmpty then "" else attr "title" s
@@ -89,6 +94,12 @@ private partial def blockHtml : Block → String
     let row := fun name (cells : Array (Array Inline)) =>
       tag "tr" (String.join (cells.toList.map fun xs => tag name (inlineBody xs)))
     tag "table" (tag "thead" (row "th" header) ++ tag "tbody" (String.join (rows.toList.map (row "td"))))
+  -- The browser lays out diagrams. Without script, the Penrose source stays readable.
+  | .diagram domain style substance variation =>
+    "<figure class=\"penrose\"" ++ attr "data-domain" domain ++ attr "data-style" style ++
+      attr "data-variation" variation ++ ">" ++ tag "pre" (esc substance) ++ "</figure>"
+  | .define _ => ""
+  | .hole name => "<p class=\"missing\">" ++ esc ("[[" ++ name ++ "]]") ++ "</p>"
 
 instance : ToHtml Block := ⟨blockHtml⟩
 
