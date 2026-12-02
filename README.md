@@ -72,7 +72,11 @@ pointers, which are both kept in hash trees. A tree's shape depends only on its
 contents, so equal states have the same hash, however they were reached. A
 change adds new nodes only along the paths that changed. Each version has its
 own root, so its state is read directly. Finding an old commit follows one link
-for each commit in between. Members of a scope have no order.
+for each commit in between. Members of a scope have no order, and are placed by
+their hash. Pointers are placed by their names, so they are in name order, and
+the pointers whose names share a prefix, such as `row/` or `files/docs/`, are
+read without reading the others. A pointer name has at most 256 bytes of UTF-8
+and no zero byte.
 
 **Pointers.** Objects never change. A named pointer can be moved to another
 object, in the same transaction as any other change. A pointer can also have a
@@ -165,6 +169,7 @@ Lean proves these facts, using only its standard axioms:
 | `Record.decode_part` | Decoding only the start of a record either fails, so the log reads more, or gives the right record. |
 | `Repo.commit_exact` | If a commit succeeds, its state is exactly the old one with the requested changes (`State.after`), and every change was allowed (`State.Allows`). Reading the commit gives exactly its details. The version it started from still means the same. All of this holds whatever is stored later. |
 | `Repo.reads_members`, `reads_hasMember`, `reads_pointer`, `reads_pointers`, `reads_objects` | Reading a version always succeeds. It gives exactly its members, pointers, layouts and objects. |
+| `Repo.reads_pointersUnder`, `Tree.reads_under`, `NameKey.prefixed_key` | Listing the pointers under a prefix gives exactly those whose names start with it, each once, and reads only the subtree that holds them. |
 | `Repo.HoldsState.same_hash` | Versions with the same members and pointers have the same state hash, in any database and after any changes. |
 | `Value.eq_of_beq` and the `LawfulBEq Value` instance | `==` is true exactly when two values are equal. |
 | `Repo.reads_plan` | Planning a commit always gives an answer. It reports a conflict exactly when `State.Conflict` holds, and an invalid proposal exactly when it is not `Valid`. Otherwise, the edits left to make give exactly `State.merge`, and are all allowed. |

@@ -222,10 +222,10 @@ private def treeEdits [Monad m] (store : Store m) (seed steps : Nat) : m (List S
       let child ← putValue store value
       let again ← getValue store child.link
       unless again == value && child.hash == value.hash do errors := "a value was not read back exactly" :: errors
-      unless add.any fun (e : Tree.Entry) => e.child.hash == child.hash do add := ⟨edge, child⟩ :: add
+      unless add.any fun (e : Tree.Entry) => e.child.hash == child.hash do add := ⟨edge, child, Tree.hashKey child.hash⟩ :: add
     root ← Tree.update store root remove add
     model := Tree.edited remove add model
-    unless root.map Stored.hash == Tree.rootHash Tree.levels (model.map Tree.Entry.pair) do
+    unless root.map Stored.hash == Tree.rootHash Tree.levels (model.map Tree.Entry.keyed) do
       errors := s!"step {step}: the wrong root hash" :: errors
     let sorted := fun (es : List Tree.Entry) => (es.map Tree.Entry.key).mergeSort
     unless sorted (← Tree.entries store root) == sorted model do errors := "wrong entries" :: errors
@@ -345,8 +345,12 @@ private def collisions (dir : System.FilePath) : IO Unit := do
   check (← applyChange store ⟨"s", #[], #[.str "a"]⟩ root).isNone "the right value can still be removed"
   let target : Target := ⟨.int 1, none⟩
   let root ← applyMoves store [⟨"s", "a", some target⟩] none
-  fails (applyMoves store [⟨"s", "b", some target⟩] root) "same hash" "moving one pointer must not move another"
-  fails (applyMoves store [⟨"s", "b", none⟩] root) "same hash" "deleting one pointer must not delete another"
+  -- Pointers are placed by name, so a name whose atom has the same hash is still another pointer.
+  let some both ← applyMoves store [⟨"s", "b", some target⟩] root | throw (IO.userError "missing tree")
+  let state ← putFields store [(⟨.pointers, "s"⟩, both)]
+  check ((← readPointer store state "s" "a") == some target && (← readPointer store state "s" "b") == some target)
+    "moving one pointer must not move another"
+  fails (applyMoves store [⟨"s", "b", none⟩] root) "no pointer named b" "deleting one pointer must not delete another"
   fails (applyMoves store [⟨"s", "a", some target⟩, ⟨"s", "b", some target⟩] none) "repeated" "moving both at once"
   check (← applyMoves store [⟨"s", "a", none⟩] root).isNone "the right pointer can still be deleted"
   -- Give "b" the real hash of "a". Looking up "a" must not find "b".
@@ -503,6 +507,39 @@ private def readers (dir : System.FilePath) : IO Unit := do
   for task in tasks do check ((← IO.ofExcept task.get) > 0) "readers ran"
   check (sameSet (← members early c "main") start && (← head? early).any (·.hash == c.hash)) "an open reader keeps its version"
 
+/-- Pointers are placed by name: listing under a prefix gives exactly the names that start with it, and
+equal contents still have one hash however they were written. -/
+private def prefixes (dir : System.FilePath) : IO Unit := do
+  let log ← Log.open (dir / "prefixes.pudding") (writable := true)
+  let names := (List.range 60).map (fun i => s!"row/{i}") ++ (List.range 25).map (fun i => s!"meta/{i}") ++
+    ["files/core/A.lean", "files/core/B.lean", "files/docs/index.md", "row", "rows", "r", "", "é/ü", "日本/語"] ++
+    (List.range 20).map (fun i => s!"files/core/deep/{String.ofList (List.replicate 40 'x')}/{i}")
+  let move := fun (name : String) => ({ scope := "s", name, target := some ⟨.str name, none⟩ } : Move)
+  let c ← commit log "me" "names" #[] (names.toArray.map move)
+  for pre in ["", "row/", "row", "r", "meta/1", "files/", "files/core/", "files/core/deep/", "é", "日本/", "zzz", "row/59"] do
+    let got := (← pointersUnder log c "s" pre).map (·.1)
+    let want := (names.filter (·.startsWith pre)).toArray.qsort (· < ·)
+    check (got == want) s!"names under {repr pre}: {got.size} instead of {want.size}"
+  check (← pointersUnder log c "s" (String.ofList [Char.ofNat 0])).isEmpty "a prefix no name can have"
+  check (← pointersUnder log c "s" (String.ofList (List.replicate 300 'a'))).isEmpty "a prefix longer than any name"
+  check ((← readPointer log.store c.state "s" "files/core/A.lean") == some ⟨.str "files/core/A.lean", none⟩) "one pointer"
+  -- Names that cannot be keys are refused.
+  let refused := fun (name : String) => do
+    let message ← failure (commit log "me" "x" #[] #[move name])
+    return (message.splitOn "no zero byte").length > 1
+  check (← refused (String.ofList (List.replicate 257 'a'))) "a long name"
+  check (← refused "a\x00b") "a zero byte"
+  -- The same pointers written in another order, over several commits, give the same state.
+  let other ← Log.open (dir / "prefixes2.pudding") (writable := true)
+  let half := names.length / 2
+  discard <| commit other "me" "late half" #[] ((names.drop half).reverse.toArray.map move)
+  let c2 ← commit other "me" "early half" #[] ((names.take half).toArray.map move)
+  check (c2.state.hash == c.state.hash) "equal pointers have one hash"
+  -- An older file is refused, not misread.
+  let old := dir / "old.pudding"
+  IO.FS.writeBinFile old (putWord (putWord .empty 0x5055444400000004) 1 ++ ByteArray.mk (Array.replicate (3 * 4096) 0))
+  check (((← failure (Log.open old)).splitOn "older format").length > 1) "an older file"
+
 def main : IO Unit := IO.FS.withTempDir fun dir => do
   sha
   basics dir
@@ -512,6 +549,7 @@ def main : IO Unit := IO.FS.withTempDir fun dir => do
   models dir
   commits dir
   collisions dir
+  prefixes dir
   crashes dir
   readers dir
   IO.println "All storage checks passed."

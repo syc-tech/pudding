@@ -128,7 +128,7 @@ variable {m : Type → Type} [Monad m]
 
 @[specialize] def hasMember (store : Store m) (state : Stored) (scope : String) (value : Hash) : m Bool := do
   let root ← root? store state ⟨.members, scope⟩
-  return (← Tree.find? store root value).isSome
+  return (← Tree.find? store root (Tree.hashKey value)).isSome
 
 @[specialize] def readTarget (store : Store m) (link : Link) : m Target := do
   let fields ← readFields store link
@@ -138,10 +138,10 @@ variable {m : Type → Type} [Monad m]
   | none => return ⟨value, none⟩
   | some layout => return ⟨value, some (← getValue store layout.link)⟩
 
-/-- Find a pointer's entry. Its name is compared, not only the name's hash. -/
+/-- Find a pointer's entry. Its name is compared, not only its key. -/
 @[specialize] def findPointer (store : Store m) (state : Stored) (scope name : String) : m (Option Tree.Entry) := do
   let root ← root? store state ⟨.pointers, scope⟩
-  let some entry ← Tree.find? store root (atomHash ⟨.pointer, name⟩) | return none
+  let some entry ← Tree.find? store root (Tree.nameKey name) | return none
   let found ← store.atom? entry.edge.link
   return if found = some ⟨.pointer, name⟩ then some entry else none
 
@@ -154,6 +154,14 @@ variable {m : Type → Type} [Monad m]
 @[specialize] def readPointers (store : Store m) (state : Stored) (scope : String) : m (List (String × Target)) := do
   let root ← root? store state ⟨.pointers, scope⟩
   (← Tree.entries store root).mapM fun e => do
+    let some ⟨.pointer, name⟩ ← store.atom? e.edge.link | store.fail "damaged database: invalid pointer"
+    return (name, ← readTarget store e.child.link)
+
+/-- The pointers whose names start with a prefix, in no particular order. Only the subtree that holds them
+is read, since a pointer's key is its name. -/
+@[specialize] def readPointersUnder (store : Store m) (state : Stored) (scope pre : String) : m (List (String × Target)) := do
+  let root ← root? store state ⟨.pointers, scope⟩
+  (← Tree.under store root (NameKey.nameDigits pre)).mapM fun e => do
     let some ⟨.pointer, name⟩ ← store.atom? e.edge.link | store.fail "damaged database: invalid pointer"
     return (name, ← readTarget store e.child.link)
 
@@ -192,7 +200,7 @@ if it is the same object. So if two hashes are ever equal, this fails and change
   require store ((c.add.toList ++ c.remove.toList).all Value.canonical) "a value is not in canonical form"
   let removed ← c.remove.toList.mapM fun v => putValue store v
   removed.forM fun r => do
-    let some e ← Tree.find? store root r.hash | store.fail s!"a removed value is not in scope {c.scope}"
+    let some e ← Tree.find? store root (Tree.hashKey r.hash) | store.fail s!"a removed value is not in scope {c.scope}"
     require store (e.child = r) "two different values have the same hash"
   let links := Std.HashMap.ofList (c.remove.toList.zip removed)
   let suggested := replacements c.add c.remove
@@ -200,10 +208,10 @@ if it is the same object. So if two hashes are ever equal, this fails and change
     putValue store v (suggested[i]?.join.bind fun old => links[old]?.map Stored.link)
   require store (distinct ((added ++ removed).map Stored.hash)) "a value is repeated in one change"
   added.forM fun a => do
-    let found ← Tree.find? store root a.hash
+    let found ← Tree.find? store root (Tree.hashKey a.hash)
     require store found.isNone s!"an added value is already in scope {c.scope}"
   let edge ← store.putAtom Tree.memberAtom
-  Tree.update store root (removed.map Stored.hash) (added.map fun a => ⟨edge, a⟩)
+  Tree.update store root (removed.map (Tree.hashKey ·.hash)) (added.map fun a => ⟨edge, a, Tree.hashKey a.hash⟩)
 
 @[specialize] def putTarget (store : Store m) (target : Target) (older : Option Link) : m Stored := do
   let base ← olderNode store older
@@ -218,10 +226,11 @@ if it is the same object. So if two hashes are ever equal, this fails and change
     putFields store [(info "layout", layout), (info "target", value)]
 
 @[specialize] def applyMove (store : Store m) (root : Option Stored) (move : Move) : m (Stored × Option Stored) := do
+  require store (Tree.validName move.name) s!"a pointer name has at most {Tree.maxName} bytes and no zero byte"
   let edge ← store.putAtom ⟨.pointer, move.name⟩
   require store (edge.hash ≠ Tree.memberHash) "two different names have the same hash"
-  let old ← Tree.find? store root edge.hash
-  require store (old.all fun e => e.edge = edge) "two different names have the same hash"
+  let old ← Tree.find? store root (Tree.nameKey move.name)
+  require store (old.all fun e => e.edge = edge) "two different names have the same key"
   match move.target with
   | none =>
     require store old.isSome s!"there is no pointer named {move.name}"
@@ -233,8 +242,9 @@ if it is the same object. So if two hashes are ever equal, this fails and change
 @[specialize] def applyMoves (store : Store m) (moves : List Move) (root : Option Stored) : m (Option Stored) := do
   let moved ← moves.mapM (applyMove store root)
   require store (distinct (moved.map (·.1.hash))) "a pointer is repeated"
-  Tree.update store root (moved.map (·.1.hash))
-    (moved.filterMap fun (edge, child) => child.map fun child => ⟨edge, child⟩)
+  require store (distinct (moves.map (Tree.nameKey ·.name))) "a pointer is repeated"
+  Tree.update store root (moves.map (Tree.nameKey ·.name))
+    ((moves.zip moved).filterMap fun (m, edge, child) => child.map fun child => ⟨edge, child, Tree.nameKey m.name⟩)
 
 abbrev Roots := Std.HashMap Atom Stored
 

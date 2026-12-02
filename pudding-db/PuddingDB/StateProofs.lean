@@ -139,15 +139,17 @@ structure IsMember (s : Model) (e : Tree.Entry) (v : Value) : Prop where
   hash : e.child.hash = v.hash
   holds : s.Holds e.child.link v
   canonical : v.canonical = true
+  key : e.key = Tree.hashKey v.hash
 
 theorem IsMember.stable : Stable IsMember := fun _ _ _ _ le h =>
-  ⟨le.valid h.edge, h.edgeHash, le.atomAt? h.atom, le.valid h.child, h.hash, h.holds.mono le, h.canonical⟩
+  ⟨le.valid h.edge, h.edgeHash, le.atomAt? h.atom, le.valid h.child, h.hash, h.holds.mono le, h.canonical, h.key⟩
 
 theorem IsMember.ok {s : Model} {e : Tree.Entry} {v : Value} (h : IsMember s e v) : e.Ok s :=
-  ⟨h.edge, h.child, _, h.atom, by decide⟩
+  ⟨h.edge, h.child, _, h.atom, by decide, by simp [Tree.keyOf, Tree.memberAtom, h.key, h.hash]⟩
 
-theorem IsMember.key {s : Model} {e : Tree.Entry} {v : Value} (h : IsMember s e v) : e.key = v.hash := by
-  simp [Tree.Entry.key, Tree.pairKey, Tree.Entry.pair, h.edgeHash, h.hash]
+theorem hashKey_inj {a b : Hash} (h : Tree.hashKey a = Tree.hashKey b) : a = b := by
+  simp only [Tree.hashKey, Nat.shiftLeft_eq] at h
+  exact Nat.eq_of_mul_eq_mul_right (Nat.pow_pos (by decide)) h
 
 /-- The tree holds exactly these members. -/
 def HoldsMembers (s : Model) (root : Option Stored) (members : Value → Prop) : Prop :=
@@ -186,7 +188,7 @@ theorem meets_applyChange {s : Model} {layout : Layout} {root : Option Stored} {
   -- Each removed value is the object that was found, not just one with the same hash.
   refine .bind (Meets.forM (post := fun r => ∃ e v, (e, v) ∈ xs ∧ e.child = r) ?_) fun _ t2 _ _ hf => ?_
   · intro r _
-    refine .bind (tree1.find? r.hash).meets fun found t _ _ hfound => ?_
+    refine .bind (tree1.find? (Tree.hashKey r.hash)).meets fun found t _ _ hfound => ?_
     obtain ⟨rfl, hfound⟩ := hfound
     cases found with
     | none => exact .fail
@@ -214,9 +216,9 @@ theorem meets_applyChange {s : Model} {layout : Layout} {root : Option Stored} {
   obtain ⟨rfl, dist⟩ := hd
   have dist := distinct_nodup dist
   rw [List.map_append, List.nodup_append] at dist
-  refine .bind (Meets.forM (post := fun a => ∀ x ∈ xs, x.1.key ≠ a.hash) ?_) fun _ t5 _ _ hn => ?_
+  refine .bind (Meets.forM (post := fun a => ∀ x ∈ xs, x.1.key ≠ Tree.hashKey a.hash) ?_) fun _ t5 _ _ hn => ?_
   · intro a _
-    refine .bind (tree3.find? a.hash).meets fun found t _ _ hfound => ?_
+    refine .bind (tree3.find? (Tree.hashKey a.hash)).meets fun found t _ _ hfound => ?_
     obtain ⟨rfl, hfound⟩ := hfound
     refine meets_require.weaken fun _ u _ _ hu => ⟨hu.1, ?_⟩
     cases found with
@@ -224,14 +226,14 @@ theorem meets_applyChange {s : Model} {layout : Layout} {root : Option Stored} {
     | some e => simp at hu
   obtain ⟨rfl, new⟩ := hn
   refine .bind meets_putAtom fun edge t6 _ le6 hedge => ?_
-  have isMember : ∀ p ∈ addedPairs, IsMember t6 ⟨edge, p.2⟩ p.1.1 := by
+  have isMember : ∀ p ∈ addedPairs, IsMember t6 ⟨edge, p.2, Tree.hashKey p.2.hash⟩ p.1.1 := by
     intro p hp
     have ok := addedOk p hp
-    refine ⟨hedge.1, hedge.2.1, hedge.2.2, le6.valid ok.1, ok.2.1, ok.2.2.mono le6, canonical _ ?_⟩
+    refine ⟨hedge.1, hedge.2.1, hedge.2.2, le6.valid ok.1, ok.2.1, ok.2.2.mono le6, canonical _ ?_, by simp [ok.2.1]⟩
     exact List.mem_append.mpr (.inl (addValues ▸ List.mem_map_of_mem hp))
   have update := (tree3.mono IsMember.stable le6).update (layout := layout) IsMember.stable
-    (new := addedPairs.map fun p => (⟨edge, p.2⟩, p.1.1))
-    (gone := (removedPairs.map Prod.snd).map Stored.hash) ?_ ?_ ?_
+    (new := addedPairs.map fun p => (⟨edge, p.2, Tree.hashKey p.2.hash⟩, p.1.1))
+    (gone := (removedPairs.map Prod.snd).map (Tree.hashKey ·.hash)) ?_ ?_ ?_
   · simp only [List.map_map] at update ⊢
     refine update.weaken fun r t _ _ hr => ⟨⟨_, hr, fun v => ?_⟩, ?_, ?_⟩
     · simp only [replaced, List.mem_append, List.mem_filter, List.mem_map, decide_eq_true_eq, iff]
@@ -258,7 +260,7 @@ theorem meets_applyChange {s : Model} {layout : Layout} {root : Option Stored} {
           have := Array.mem_toList_iff.mpr hv
           rw [removeEq] at this
           obtain ⟨p, hp, rfl⟩ := List.mem_map.mp this
-          exact ⟨p, hp, by simp [(removedOk p hp).2.1, (tree.each _ he).key]⟩
+          exact ⟨p, hp, by simp only [Function.comp]; rw [(removedOk p hp).2.1, (tree.each _ he).key]⟩
         · cases eq
           exact .inr (Array.mem_toList_iff.mp (addValues ▸ List.mem_map_of_mem hp))
     · intro v hv
@@ -275,14 +277,12 @@ theorem meets_applyChange {s : Model} {layout : Layout} {root : Option Stored} {
   · intro x hx
     obtain ⟨p, hp, rfl⟩ := List.mem_map.mp hx
     exact ⟨isMember p hp, (isMember p hp).ok⟩
-  · have : (addedPairs.map fun p => ((⟨edge, p.2⟩ : Tree.Entry), p.1.1)).map (fun x => x.1.key) =
-        (addedPairs.map Prod.snd).map Stored.hash := by
+  · have : (addedPairs.map fun p => ((⟨edge, p.2, Tree.hashKey p.2.hash⟩ : Tree.Entry), p.1.1)).map (fun x => x.1.key) =
+        ((addedPairs.map Prod.snd).map Stored.hash).map Tree.hashKey := by
       simp only [List.map_map]
-      apply List.map_congr_left
-      intro p hp
-      simp [(isMember p hp).key, (addedOk p hp).2.1]
+      rfl
     rw [this]
-    exact dist.1
+    exact List.Pairwise.map Tree.hashKey (fun _ _ ne eq => ne (hashKey_inj eq)) dist.1
   · intro y hy
     obtain ⟨p, hp, rfl⟩ := List.mem_map.mp hy
     refine .inr fun x hx => ?_
@@ -390,16 +390,14 @@ structure IsPointer (s : Model) (e : Tree.Entry) (p : String × Target) : Prop w
   child : s.Valid e.child
   holds : HoldsTarget s e.child.link p.2
   canonical : p.2.canonical = true
+  key : e.key = Tree.nameKey p.1
+  valid : Tree.validName p.1 = true
 
 theorem IsPointer.stable : Stable IsPointer := fun _ _ _ _ le h =>
-  ⟨le.valid h.edge, h.edgeHash, h.notMember, le.atomAt? h.atom, le.valid h.child, h.holds.mono le, h.canonical⟩
+  ⟨le.valid h.edge, h.edgeHash, h.notMember, le.atomAt? h.atom, le.valid h.child, h.holds.mono le, h.canonical, h.key, h.valid⟩
 
 theorem IsPointer.ok {s : Model} {e : Tree.Entry} {p : String × Target} (h : IsPointer s e p) : e.Ok s :=
-  ⟨h.edge, h.child, _, h.atom, by simp⟩
-
-theorem IsPointer.key {s : Model} {e : Tree.Entry} {p : String × Target} (h : IsPointer s e p) :
-    e.key = atomHash ⟨.pointer, p.1⟩ := by
-  simp [Tree.Entry.key, Tree.pairKey, Tree.Entry.pair, h.notMember, ← h.edgeHash]
+  ⟨h.edge, h.child, _, h.atom, by simp, by simp [Tree.keyOf, h.key]⟩
 
 /-- The tree holds exactly these pointers. -/
 def HoldsPointers (s : Model) (root : Option Stored) (pointer : String → Option Target) : Prop :=
@@ -416,8 +414,9 @@ structure Moved (s : Model) (xs : List (Tree.Entry × String × Target)) (m : Mo
   hash : r.1.hash = atomHash ⟨.pointer, m.name⟩
   notMember : r.1.hash ≠ Tree.memberHash
   atom : s.atomAt? r.1.link = some ⟨.pointer, m.name⟩
-  /-- If another name had this hash, the move would have failed. -/
-  name : ∀ x ∈ xs, x.1.key = r.1.hash → x.2.1 = m.name
+  /-- If another name had this key, the move would have failed. -/
+  name : ∀ x ∈ xs, x.1.key = Tree.nameKey m.name → x.2.1 = m.name
+  valid : Tree.validName m.name = true
   target : match m.target, r.2 with
     | none, none => ∃ x ∈ xs, x.2.1 = m.name
     | some target, some child => s.Valid child ∧ HoldsTarget s child.link target ∧ target.canonical = true
@@ -425,7 +424,7 @@ structure Moved (s : Model) (xs : List (Tree.Entry × String × Target)) (m : Mo
 
 theorem Moved.mono {s t : Model} (le : s.Le t) {xs : List (Tree.Entry × String × Target)} {m : Move}
     {r : Stored × Option Stored} (h : Moved s xs m r) : Moved t xs m r := by
-  refine ⟨le.valid h.edge, h.hash, h.notMember, le.atomAt? h.atom, h.name, ?_⟩
+  refine ⟨le.valid h.edge, h.hash, h.notMember, le.atomAt? h.atom, h.name, h.valid, ?_⟩
   have := h.target
   split at this
   · exact this
@@ -436,15 +435,17 @@ theorem meets_applyMove {s : Model} {layout : Layout} {root : Option Stored}
     {xs : List (Tree.Entry × String × Target)} {m : Move} (tree : TreeOf IsPointer s root xs) :
     Meets (applyMove (store layout) root m) s fun r t => Moved t xs m r := by
   unfold applyMove
+  refine .bind meets_require fun _ t0 _ _ hv => ?_
+  obtain ⟨rfl, validName⟩ := hv
   refine .bind meets_putAtom fun edge t1 _ le1 hedge => ?_
   have tree1 := tree.mono IsPointer.stable le1
   refine .bind meets_require fun _ t2 _ _ hn => ?_
   obtain ⟨rfl, notMember⟩ := hn
-  refine .bind (tree1.find? edge.hash).meets fun old t3 _ _ hold => ?_
+  refine .bind (tree1.find? (Tree.nameKey m.name)).meets fun old t3 _ _ hold => ?_
   obtain ⟨rfl, hold⟩ := hold
   refine .bind meets_require fun _ t4 _ _ hs => ?_
   obtain ⟨rfl, same⟩ := hs
-  have name : ∀ x ∈ xs, x.1.key = edge.hash → x.2.1 = m.name := by
+  have name : ∀ x ∈ xs, x.1.key = Tree.nameKey m.name → x.2.1 = m.name := by
     intro x hx key
     cases old with
     | none => exact absurd key (hold x hx)
@@ -461,7 +462,7 @@ theorem meets_applyMove {s : Model} {layout : Layout} {root : Option Stored}
   · rename_i none
     refine .bind meets_require fun _ t5 _ _ hp => .pure fun _ => ?_
     obtain ⟨rfl, present⟩ := hp
-    refine ⟨hedge.1, hedge.2.1, notMember, hedge.2.2, name, ?_⟩
+    refine ⟨hedge.1, hedge.2.1, notMember, hedge.2.2, name, validName, ?_⟩
     simp only [none]
     cases old with
     | none => simp at present
@@ -472,7 +473,7 @@ theorem meets_applyMove {s : Model} {layout : Layout} {root : Option Stored}
     refine .bind meets_require fun _ t5 _ _ hc => ?_
     obtain ⟨rfl, canonical⟩ := hc
     refine .bind (meets_putTarget target _) fun child t6 _ le6 hchild => .pure fun _ => ?_
-    refine ⟨le6.valid hedge.1, hedge.2.1, notMember, le6.atomAt? hedge.2.2, name, ?_⟩
+    refine ⟨le6.valid hedge.1, hedge.2.1, notMember, le6.atomAt? hedge.2.2, name, validName, ?_⟩
     simp only [some]
     exact ⟨hchild.1, hchild.2, canonical⟩
 
@@ -514,12 +515,17 @@ theorem meets_applyMoves {s : Model} {layout : Layout} {root : Option Stored}
   clear checked
   have names : ((pairs.map Prod.fst).map Move.name).Nodup :=
     names_nodup (f := fun n => atomHash ⟨.pointer, n⟩) (fun p hp => (all p hp).hash) dist
+  refine .bind meets_require fun _ t2 _ _ hk => ?_
+  obtain ⟨rfl, keysChecked⟩ := hk
+  have keysDist := distinct_nodup keysChecked
+  rw [List.map_map] at keysDist
+  clear keysChecked
   let new : List (Tree.Entry × String × Target) := pairs.filterMap fun p =>
     match p.2.2, p.1.target with
-    | some child, some target => some (⟨p.2.1, child⟩, p.1.name, target)
+    | some child, some target => some (⟨p.2.1, child, Tree.nameKey p.1.name⟩, p.1.name, target)
     | _, _ => none
   have mem_new : ∀ x, x ∈ new ↔ ∃ p ∈ pairs, ∃ child target, p.2.2 = some child ∧ p.1.target = some target ∧
-      x = (⟨p.2.1, child⟩, p.1.name, target) := by
+      x = (⟨p.2.1, child, Tree.nameKey p.1.name⟩, p.1.name, target) := by
     intro x
     simp only [new, List.mem_filterMap]
     constructor
@@ -530,9 +536,12 @@ theorem meets_applyMoves {s : Model} {layout : Layout} {root : Option Stored}
       · contradiction
     · rintro ⟨p, hp, child, target, hc, ht, rfl⟩
       exact ⟨p, hp, by simp [hc, ht]⟩
-  have newEntries : (pairs.map Prod.snd).filterMap (fun r => r.2.map fun child => (⟨r.1, child⟩ : Tree.Entry)) =
+  have newEntries : ((pairs.map Prod.fst).zip (pairs.map Prod.snd)).filterMap
+      (fun (x : Move × Stored × Option Stored) => x.2.2.map fun child => (⟨x.2.1, child, Tree.nameKey x.1.name⟩ : Tree.Entry)) =
       new.map Prod.fst := by
-    rw [List.filterMap_map, List.map_filterMap]
+    have zip : (pairs.map Prod.fst).zip (pairs.map Prod.snd) = pairs := by
+      rw [← List.unzip_fst, ← List.unzip_snd, List.zip_unzip]
+    rw [zip, List.map_filterMap]
     apply Tree.filterMap_congr'
     intro p hp
     have := (all p hp).target
@@ -543,16 +552,13 @@ theorem meets_applyMoves {s : Model} {layout : Layout} {root : Option Stored}
     have m := all p hp
     have rest := m.target
     simp only [hc, ht] at rest
-    exact ⟨m.edge, m.hash, m.notMember, m.atom, rest.1, rest.2.1, rest.2.2⟩
+    exact ⟨m.edge, m.hash, m.notMember, m.atom, rest.1, rest.2.1, rest.2.2, rfl, m.valid⟩
   have newKeys : (new.map fun x => x.1.key).Nodup := by
     have sub : (new.map fun x => x.1.key).Sublist
-        (pairs.map ((fun r : Stored × Option Stored => r.1.hash) ∘ Prod.snd)) := by
-      have keys : new.map (fun x => x.1.key) = new.map fun x => x.1.edge.hash :=
-        List.map_congr_left fun x hx => by rw [(isPointer x hx).key, (isPointer x hx).edgeHash]
-      rw [keys]
-      clear keys isPointer newEntries mem_new
+        (pairs.map ((fun m : Move => Tree.nameKey m.name) ∘ Prod.fst)) := by
+      clear isPointer newEntries mem_new
       simp only [new]
-      clear new dist names all
+      clear new dist names all keysDist
       induction pairs with
       | nil => simp
       | cons p pairs ih =>
@@ -564,16 +570,16 @@ theorem meets_applyMoves {s : Model} {layout : Layout} {root : Option Stored}
           · cases hb
             exact ih.cons_cons _
           · contradiction
-    exact sub.nodup dist
-  rw [newEntries]
+    exact sub.nodup keysDist
+  rw [List.map_map, newEntries]
   refine ((tree.mono IsPointer.stable le1).update IsPointer.stable
     (fun x hx => ⟨isPointer x hx, (isPointer x hx).ok⟩) newKeys ?_).weaken fun r t _ _ hr =>
       ⟨⟨_, hr, fun name target => ?_⟩, names, ?_⟩
   · intro y hy
     obtain ⟨p, hp, child, target, hc, ht, rfl⟩ := (mem_new y).mp hy
     refine .inl ?_
-    rw [(isPointer _ hy).key, ← (all p hp).hash]
-    exact List.mem_map_of_mem (f := fun r : Stored × Option Stored => r.1.hash) (List.mem_map_of_mem hp)
+    rw [(isPointer _ hy).key]
+    exact List.mem_map_of_mem (f := (fun m : Move => Tree.nameKey m.name) ∘ Prod.fst) hp
   · simp only [replaced, List.mem_append, List.mem_filter, decide_eq_true_eq]
     unfold movedTo
     split
@@ -587,13 +593,13 @@ theorem meets_applyMoves {s : Model} {layout : Layout} {root : Option Stored}
         rw [ht] at rest
         cases hc : p.2.2 with
         | none => simp [hc] at rest
-        | some child => exact ⟨⟨p.2.1, child⟩, .inr ((mem_new _).mpr ⟨p, hp, child, target, hc, ht, by rw [isName]⟩)⟩
+        | some child => exact ⟨⟨p.2.1, child, Tree.nameKey p.1.name⟩, .inr ((mem_new _).mpr ⟨p, hp, child, target, hc, ht, by rw [isName]⟩)⟩
       · rintro ⟨e, ⟨he, keep⟩ | he⟩
         · refine absurd ?_ keep
           obtain ⟨p, hp, rfl⟩ := List.mem_map.mp hm
-          have key : e.key = atomHash ⟨.pointer, name⟩ := (tree.each _ he).key
-          rw [key, ← isName, ← (all p hp).hash]
-          exact List.mem_map_of_mem (f := fun r : Stored × Option Stored => r.1.hash) (List.mem_map_of_mem hp)
+          have key : e.key = Tree.nameKey name := (tree.each _ he).key
+          rw [key, ← isName]
+          exact List.mem_map_of_mem (f := (fun m : Move => Tree.nameKey m.name) ∘ Prod.fst) hp
         · obtain ⟨p, hp, child, t, _, ht, eq⟩ := (mem_new _).mp he
           simp only [Prod.mk.injEq] at eq
           obtain ⟨_, hname, rfl⟩ := eq
@@ -607,8 +613,7 @@ theorem meets_applyMoves {s : Model} {layout : Layout} {root : Option Stored}
       constructor
       · rintro ⟨e, he⟩
         refine ⟨e, .inl ⟨he, fun gone => ?_⟩⟩
-        obtain ⟨_, hr, eq⟩ := List.mem_map.mp gone
-        obtain ⟨p, hp, rfl⟩ := List.mem_map.mp hr
+        obtain ⟨p, hp, eq⟩ := List.mem_map.mp gone
         exact unnamed p hp ((all p hp).name _ he eq.symm).symm
       · rintro ⟨e, ⟨he, _⟩ | he⟩
         · exact ⟨e, he⟩
@@ -695,12 +700,12 @@ theorem reads_root? (h : HoldsState s state.link st) (slot : Atom) :
 
 theorem TreeOf.values_nodup {root : Option Stored} {xs : List (Tree.Entry × Value)}
     (h : TreeOf IsMember s root xs) : (xs.map Prod.snd).Nodup := by
-  have : xs.map (fun x => x.1.key) = (xs.map Prod.snd).map Value.hash := by
+  have : xs.map (fun x => x.1.key) = (xs.map Prod.snd).map (Tree.hashKey ∘ Value.hash) := by
     rw [List.map_map]
     exact List.map_congr_left fun x hx => (h.each x hx).key
   have nodup := h.nodup
   rw [this] at nodup
-  exact (List.pairwise_map.mp nodup).imp fun different eq => different (by rw [eq])
+  exact (List.pairwise_map.mp nodup).imp fun different eq => different (by simp [eq])
 
 theorem TreeOf.names_nodup {root : Option Stored} {xs : List (Tree.Entry × String × Target)}
     (h : TreeOf IsPointer s root xs) : (xs.map fun x => x.2.1).Nodup := by
@@ -712,7 +717,7 @@ theorem TreeOf.names_nodup {root : Option Stored} {xs : List (Tree.Entry × Stri
     have nodup := h.nodup
     rw [same] at nodup
     exact (List.pairwise_map.mp nodup).imp fun different eq => different (by rw [eq])
-  exact general (fun n => atomHash ⟨.pointer, n⟩) fun x hx => (h.each x hx).key
+  exact general Tree.nameKey fun x hx => (h.each x hx).key
 
 /-- Reading a scope's members gives each one exactly once, and nothing else. -/
 theorem reads_members (good : s.Good) (h : HoldsState s state.link st) (scope : String) :
@@ -731,17 +736,17 @@ theorem reads_hasMember (h : HoldsState s state.link st) (scope : String) (hash 
       b = true ↔ ∃ v, st.members scope v ∧ v.hash = hash := by
   refine .bind (reads_root? h _) fun root hroot => ?_
   obtain ⟨xs, tree, iff⟩ := hroot
-  refine .bind (tree.find? hash) fun found hf => .pure ?_
+  refine .bind (tree.find? (Tree.hashKey hash)) fun found hf => .pure ?_
   cases found with
   | some e =>
     obtain ⟨key, v, hv⟩ := hf
     simp only [Option.isSome_some, true_iff]
-    exact ⟨v, (iff v).mpr ⟨e, hv⟩, by rw [← key]; exact (tree.each _ hv).key.symm⟩
+    exact ⟨v, (iff v).mpr ⟨e, hv⟩, hashKey_inj ((tree.each _ hv).key.symm.trans key)⟩
   | none =>
     simp only [Option.isSome_none, Bool.false_eq_true, false_iff]
     rintro ⟨v, hv, eq⟩
     obtain ⟨e, he⟩ := (iff v).mp hv
-    exact hf _ he ((tree.each _ he).key.trans eq)
+    exact hf _ he ((tree.each _ he).key.trans (congrArg Tree.hashKey eq))
 
 theorem reads_findPointer (h : HoldsState s state.link st) (scope name : String) :
     Reads (findPointer (store layout) state scope name) s fun
@@ -806,6 +811,60 @@ theorem reads_pointers (good : s.Good) (h : HoldsState s state.link st) (scope :
     · rw [perm.mem_iff]
       refine Iff.trans ?_ (iff name target).symm
       simp
+
+/-- A pointer's key starts with a prefix's digits exactly when its name starts with the prefix. -/
+theorem IsPointer.prefixed {s : Model} {e : Tree.Entry} {p : String × Target} (h : IsPointer s e p) {pre : String}
+    (valid : Tree.validName pre = true) :
+    Tree.prefixed Tree.levels (NameKey.nameDigits pre) e.key = true ↔ pre.toUTF8.toList <+: p.1.toUTF8.toList := by
+  have v := h.valid
+  simp only [Tree.validName, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true, bne_iff_ne, ne_eq] at v valid
+  rw [Tree.prefixed_eq, h.key, Tree.nameKey]
+  refine NameKey.prefixed_key ?_ valid.2
+  rw [NameKey.nameDigits_length]
+  simp only [Tree.levels]
+  omega
+
+/-- Listing the pointers under a valid prefix gives each pointer whose name starts with it exactly once,
+and nothing else. -/
+theorem reads_pointersUnder (good : s.Good) (h : HoldsState s state.link st) (scope pre : String)
+    (valid : Tree.validName pre = true) :
+    Reads (readPointersUnder (store layout) state scope pre) s fun ps =>
+      (ps.map Prod.fst).Nodup ∧ ∀ name target, (name, target) ∈ ps ↔
+        st.pointer scope name = some target ∧ pre.toUTF8.toList <+: name.toUTF8.toList := by
+  refine .bind (reads_root? h _) fun root hroot => ?_
+  obtain ⟨xs, tree, iff⟩ := hroot
+  have iff : ∀ name target, st.pointer scope name = some target ↔ ∃ e, (e, name, target) ∈ xs := iff
+  let keep := fun (x : Tree.Entry × String × Target) => Tree.prefixed Tree.levels (NameKey.nameDigits pre) x.1.key
+  refine .bind (Tree.reads_under tree.tree (NameKey.nameDigits pre)) fun es he => ?_
+  have perm : es.Perm ((xs.filter keep).map Prod.fst) := by
+    rw [List.filter_map] at he
+    exact he
+  obtain ⟨order, orderPerm, rfl⟩ := perm_map perm rfl
+  have inXs : ∀ x ∈ order, x ∈ xs := fun x hx => (List.mem_filter.mp (orderPerm.mem_iff.mp hx)).1
+  refine (Reads.mapM_map (g := Prod.snd) fun x hx => ?_).weaken fun ps hps => ?_
+  · have each := tree.each x (inXs x hx)
+    refine .bind (reads_atom? each.atom) fun a ha => ?_
+    subst ha
+    refine .bind (reads_readTarget good each.holds each.canonical) fun t ht => .pure ?_
+    rw [ht]
+  · subst hps
+    refine ⟨?_, fun name target => ?_⟩
+    · rw [List.map_map]
+      have := (orderPerm.map fun x => x.2.1).nodup_iff.mpr ((List.filter_sublist.map _).nodup tree.names_nodup)
+      exact this
+    · rw [List.mem_map]
+      constructor
+      · rintro ⟨x, hx, eq⟩
+        have mem := orderPerm.mem_iff.mp hx
+        obtain ⟨inx, kept⟩ := List.mem_filter.mp mem
+        obtain ⟨e, n, t⟩ := x
+        simp only at eq
+        cases eq
+        exact ⟨(iff name target).mpr ⟨e, inx⟩, ((tree.each _ inx).prefixed valid).mp kept⟩
+      · rintro ⟨has, starts⟩
+        obtain ⟨e, he⟩ := (iff name target).mp has
+        refine ⟨(e, name, target), orderPerm.mem_iff.mpr (List.mem_filter.mpr ⟨he, ?_⟩), rfl⟩
+        exact ((tree.each _ he).prefixed valid).mpr starts
 
 /-- An object of a scope is a member, or what a pointer refers to. Layouts are not objects. -/
 def State.object (st : State) (scope : String) (v : Value) : Prop :=
@@ -1227,17 +1286,18 @@ theorem commit_exact {layout : Layout} {s t u : Model} {head : Option Commit} {o
 
 /-! ### Equal versions have equal hashes -/
 
-/-- Trees whose entries have the same meanings have the same hash, if each meaning gives a triple's hashes. -/
-theorem TreeOf.same_hash {P : Meaning β} {pair : β → Pair} {s t : Model} {a b : Option Stored}
+/-- Trees whose entries have the same meanings have the same hash, if each meaning gives an entry's key and
+its triple's hashes. -/
+theorem TreeOf.same_hash {P : Meaning β} {pair : β → Hash × Pair} {s t : Model} {a b : Option Stored}
     {xs ys : List (Tree.Entry × β)} (goods : s.Good) (goodt : t.Good) (ha : TreeOf P s a xs) (hb : TreeOf P t b ys)
-    (pairs : ∀ x ∈ xs, x.1.pair = pair x.2) (pairs' : ∀ y ∈ ys, y.1.pair = pair y.2)
+    (pairs : ∀ x ∈ xs, x.1.keyed = pair x.2) (pairs' : ∀ y ∈ ys, y.1.keyed = pair y.2)
     (perm : (xs.map Prod.snd).Perm (ys.map Prod.snd)) : a.map Stored.hash = b.map Stored.hash := by
   rw [ha.tree.hash goods, hb.tree.hash goodt]
   apply Tree.rootHash_perm
-  have left : (xs.map Prod.fst).map Tree.Entry.pair = (xs.map Prod.snd).map pair := by
+  have left : (xs.map Prod.fst).map Tree.Entry.keyed = (xs.map Prod.snd).map pair := by
     simp only [List.map_map]
     exact List.map_congr_left pairs
-  have right : (ys.map Prod.fst).map Tree.Entry.pair = (ys.map Prod.snd).map pair := by
+  have right : (ys.map Prod.fst).map Tree.Entry.keyed = (ys.map Prod.snd).map pair := by
     simp only [List.map_map]
     exact List.map_congr_left pairs'
   rw [left, right]
@@ -1268,22 +1328,24 @@ theorem HoldsSlot.same_hash {s t : Model} (goods : s.Good) (goodt : t.Good) {st 
   case members =>
     obtain ⟨xs, tree, iff⟩ : HoldsMembers s a (st.members scope) := ha
     obtain ⟨ys, tree', iff'⟩ : HoldsMembers t b (st.members scope) := hb
-    refine TreeOf.same_hash (pair := fun v => (Tree.memberHash, v.hash)) goods goodt tree tree' ?_ ?_ ?_
+    refine TreeOf.same_hash (pair := fun v => (Tree.hashKey v.hash, Tree.memberHash, v.hash)) goods goodt tree tree' ?_ ?_ ?_
     · intro x hx
-      exact Prod.ext (tree.each x hx).edgeHash (tree.each x hx).hash
+      exact Prod.ext (tree.each x hx).key (Prod.ext (tree.each x hx).edgeHash (tree.each x hx).hash)
     · intro y hy
-      exact Prod.ext (tree'.each y hy).edgeHash (tree'.each y hy).hash
+      exact Prod.ext (tree'.each y hy).key (Prod.ext (tree'.each y hy).edgeHash (tree'.each y hy).hash)
     · rw [List.perm_ext_iff_of_nodup tree.values_nodup tree'.values_nodup]
       intro v
       refine Iff.trans ?_ ((iff v).symm.trans (iff' v) |>.trans ?_) <;> simp
   case pointers =>
     obtain ⟨xs, tree, iff⟩ : HoldsPointers s a (st.pointer scope) := ha
     obtain ⟨ys, tree', iff'⟩ : HoldsPointers t b (st.pointer scope) := hb
-    refine TreeOf.same_hash (pair := fun p => (atomHash ⟨.pointer, p.1⟩, p.2.hash)) goods goodt tree tree' ?_ ?_ ?_
+    refine TreeOf.same_hash (pair := fun p => (Tree.nameKey p.1, atomHash ⟨.pointer, p.1⟩, p.2.hash)) goods goodt tree tree' ?_ ?_ ?_
     · intro x hx
-      exact Prod.ext (tree.each x hx).edgeHash (HoldsTarget.hash goods (tree.each x hx).child (tree.each x hx).holds)
+      exact Prod.ext (tree.each x hx).key
+        (Prod.ext (tree.each x hx).edgeHash (HoldsTarget.hash goods (tree.each x hx).child (tree.each x hx).holds))
     · intro y hy
-      exact Prod.ext (tree'.each y hy).edgeHash (HoldsTarget.hash goodt (tree'.each y hy).child (tree'.each y hy).holds)
+      exact Prod.ext (tree'.each y hy).key
+        (Prod.ext (tree'.each y hy).edgeHash (HoldsTarget.hash goodt (tree'.each y hy).child (tree'.each y hy).holds))
     · have nodup : ∀ {u : Model} {root : Option Stored} {zs : List (Tree.Entry × String × Target)},
           TreeOf IsPointer u root zs → (zs.map Prod.snd).Nodup := by
         intro u root zs h

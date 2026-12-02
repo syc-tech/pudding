@@ -1,12 +1,15 @@
 import PuddingDB.Model
+import PuddingDB.NameKey
 import Std.Data.HashSet
 import Std.Data.String.ToNat
 
 /-! Hash trees made of ordinary triples. A tree's shape depends only on its contents, so equal contents
 have one hash, however they were reached. An update adds nodes only along the paths that change.
 
-A leaf holds up to 16 triples, and a branch has up to 16 children, chosen by the next 4 bits of the key.
-In a set, the key is the member's hash. In a pointer map, it is the hash of the pointer's name.
+A leaf holds up to 16 triples, and a branch has up to 16 children, chosen by the next 4 bits of the key,
+from the top. In a set, the key is the member's hash. In a pointer map, it is the pointer's name itself,
+its bytes from the top, so a pointer map is in name order and the pointers that share a prefix share a
+subtree. Either way the key depends only on the entry, so the shape still depends only on the contents.
 
 The database runs this code, and the theorems at the end are about this same code. -/
 
@@ -15,37 +18,60 @@ open Merkle Log
 
 def maxLeaf := 16
 
-/-- Keys have 256 bits, and each level uses 4 of them. -/
-def levels := 64
+/-- The longest pointer name, in bytes. -/
+def maxName := 256
 
-structure Entry where
-  edge : Stored
-  child : Stored
-  deriving Inhabited
+/-- Keys have `4 * levels` bits, and each level uses 4 of them: enough for the longest name. -/
+def levels := 2 * maxName
+
+/-- A pointer name can be a key: at most `maxName` bytes of UTF-8, and without the zero byte, which pads
+shorter names. -/
+def validName (name : String) : Bool :=
+  name.toUTF8.toList.length ≤ maxName && name.toUTF8.toList.all (· != 0)
+
+/-- A member's key: its hash, in the top bits. -/
+def hashKey (h : Hash) : Hash := h <<< (4 * (levels - 64))
+
+/-- A pointer's key: its name's bytes, the first in the top bits. Shorter names are padded with zero bytes,
+so keys are in the same order as names, and the keys of names with a common prefix share their top
+digits (`NameKey.prefixed_key`). -/
+def nameKey (name : String) : Hash := NameKey.key levels name
 
 def memberAtom : Atom := ⟨.member, ""⟩
 def memberHash : Hash := atomHash memberAtom
 
-/-- A member edge is the same for every member, so a set uses the member's own hash as the key. -/
-def pairKey (p : Pair) : Hash := if p.1 = memberHash then p.2 else p.1
+/-- The key of an entry whose edge is this atom and whose child has this hash. -/
+def keyOf (edge : Atom) (child : Hash) : Hash :=
+  if edge.kind = .member then hashKey child else nameKey edge.text
+
+structure Entry where
+  edge : Stored
+  child : Stored
+  /-- Where the entry goes in the tree. `Entry.Ok` checks that it is `keyOf` the edge's atom. -/
+  key : Hash
+  deriving Inhabited
 
 def Entry.pair (e : Entry) : Pair := (e.edge.hash, e.child.hash)
-def Entry.key (e : Entry) : Hash := pairKey e.pair
+/-- What the tree's hash depends on: each entry's key and triple. -/
+def Entry.keyed (e : Entry) : Hash × Pair := (e.key, e.pair)
 
 /-- Which child a key belongs to, in a branch with this many levels below it. -/
 def digit (below : Nat) (key : Hash) : Nat := (key >>> (4 * below)) % 16
 
 def branchAtom (digit : Nat) : Atom := ⟨.branch, toString digit⟩
 
+theorem digit_eq (below key : Nat) : digit below key = NameKey.digit below key := by
+  simp only [digit, NameKey.digit, Nat.shiftRight_eq_div_pow, Nat.pow_mul]
+
 /-- The hash that a tree with these contents must have. It depends only on the contents. -/
-def rootHash : Nat → List Pair → Option Hash
+def rootHash : Nat → List (Hash × Pair) → Option Hash
   | levels, pairs =>
     if pairs.isEmpty then none
-    else if pairs.length ≤ maxLeaf then some (nodeHash pairs)
+    else if pairs.length ≤ maxLeaf then some (nodeHash (pairs.map Prod.snd))
     else match levels with
       | 0 => none
       | below + 1 => some <| nodeHash <| (List.range 16).filterMap fun d =>
-          (rootHash below (pairs.filter fun p => digit below (pairKey p) = d)).map (atomHash (branchAtom d), ·)
+          (rootHash below (pairs.filter fun p => digit below p.1 = d)).map (atomHash (branchAtom d), ·)
 
 /-- Split items into 16 lists in one pass. -/
 def buckets (f : α → Nat) (xs : List α) : Array (List α) :=
@@ -87,7 +113,10 @@ variable {m : Type → Type} [Monad m]
   return (d, ← store.stored edge.2)
 
 @[specialize] def readEntry (store : Store m) (edge : Edge) : m Entry := do
-  return ⟨← store.stored edge.1, ← store.stored edge.2⟩
+  let some a ← store.atom? edge.1 | store.fail "damaged database: invalid tree entry"
+  let e ← store.stored edge.1
+  let c ← store.stored edge.2
+  return ⟨e, c, keyOf a c.hash⟩
 
 @[specialize] def readLevel (store : Store m) (root : Stored) : m Level := do
   let .at offset := root.link | store.fail "damaged database: expected a tree node"
@@ -148,6 +177,30 @@ termination_by level
     | .branch children, below + 1 => find? store (children.get? (digit below key)) key below
 termination_by level
 
+/-- Whether a key's top digits, from a tree with this many levels, are these. -/
+def prefixed : Nat → List Nat → Hash → Bool
+  | _, [], _ => true
+  | 0, _ :: _, _ => false
+  | below + 1, d :: ds, key => digit below key == d && prefixed below ds key
+
+theorem prefixed_eq : ∀ (level : Nat) (ds : List Nat) (key : Hash), prefixed level ds key = NameKey.prefixed level ds key
+  | _, [], _ => by simp [prefixed, NameKey.prefixed]
+  | 0, _ :: _, _ => by simp [prefixed, NameKey.prefixed]
+  | below + 1, d :: ds, key => by simp [prefixed, NameKey.prefixed, digit_eq, prefixed_eq below ds key]
+
+/-- The entries whose keys start with these digits. Only the subtree that holds them is read. -/
+@[specialize] def under (store : Store m) (root : Option Stored) (digits : List Nat) (level : Nat := levels) :
+    m (List Entry) := do
+  match digits with
+  | [] => entries store root none level
+  | d :: ds =>
+    let some r := root | return []
+    match ← readLevel store r, _h : level with
+    | .leaf found, _ => return found.filter fun e => prefixed level (d :: ds) e.key
+    | .branch _, 0 => store.fail "damaged database: a tree is too deep"
+    | .branch children, below + 1 => under store (children.get? d) ds below
+termination_by level
+
 /-- What a tree should hold after an update. An added entry replaces any with the same key. -/
 def edited (remove : List Hash) (add old : List Entry) : List Entry :=
   let gone := Std.HashSet.ofList (remove ++ add.map Entry.key)
@@ -182,7 +235,8 @@ open Model
 
 /-- An entry that can be stored in a tree. Its edge cannot be mistaken for a branch. -/
 def Entry.Ok (s : Model) (e : Entry) : Prop :=
-  s.Valid e.edge ∧ s.Valid e.child ∧ ∃ a, s.atomAt? e.edge.link = some a ∧ a.kind ≠ .branch
+  s.Valid e.edge ∧ s.Valid e.child ∧ ∃ a, s.atomAt? e.edge.link = some a ∧ a.kind ≠ .branch ∧
+    e.key = keyOf a e.child.hash
 
 /-- Each digit is used at most once, in order. -/
 def Children.Over (ds : List Nat) (children : Children) : Prop :=
@@ -210,8 +264,8 @@ def Holds (s : Model) (level : Nat) (root : Option Stored) (xs : List Entry) : P
             ∀ d < 16, Holds s below (Children.get? (parts.map Prod.snd) d) (xs.filter fun e => digit below e.key = d)
 
 theorem Entry.Ok.mono {s t : Model} (le : s.Le t) {e : Entry} (h : e.Ok s) : e.Ok t := by
-  obtain ⟨edge, child, a, atom, kind⟩ := h
-  exact ⟨le.valid edge, le.valid child, a, le.atomAt? atom, kind⟩
+  obtain ⟨edge, child, a, atom, kind, key⟩ := h
+  exact ⟨le.valid edge, le.valid child, a, le.atomAt? atom, kind, key⟩
 
 theorem Holds.mono {s t : Model} (le : s.Le t) {level : Nat} {root : Option Stored} {xs : List Entry}
     (h : Holds s level root xs) : Holds t level root xs := by
@@ -295,20 +349,20 @@ theorem filterMap_congr' {f g : α → Option β} {xs : List α} (h : ∀ x ∈ 
   | cons x xs ih => simp only [List.filterMap_cons, h x (by simp), ih fun y hy => h y (by simp [hy])]
 
 /-- The order of a tree's contents cannot affect its hash. -/
-theorem rootHash_perm {level : Nat} {ps qs : List Pair} (h : ps.Perm qs) :
+theorem rootHash_perm {level : Nat} {ps qs : List (Hash × Pair)} (h : ps.Perm qs) :
     rootHash level ps = rootHash level qs := by
   induction level generalizing ps qs with
   | zero =>
     unfold rootHash
-    simp only [nodeHash_perm h, h.length_eq, List.isEmpty_iff_length_eq_zero]
+    simp only [nodeHash_perm (h.map Prod.snd), h.length_eq, List.isEmpty_iff_length_eq_zero]
   | succ below ih =>
     unfold rootHash
-    simp only [nodeHash_perm h, h.length_eq, List.isEmpty_iff_length_eq_zero,
-      fun d => ih (h.filter fun p => decide (digit below (pairKey p) = d))]
+    simp only [nodeHash_perm (h.map Prod.snd), h.length_eq, List.isEmpty_iff_length_eq_zero,
+      fun d => ih (h.filter fun p => decide (digit below p.1 = d))]
 
 /-- Equal contents have one root hash, in any database and after any changes. -/
 theorem Holds.hash {s : Model} (good : s.Good) {level : Nat} {root : Option Stored} {xs : List Entry}
-    (h : Holds s level root xs) : root.map Stored.hash = rootHash level (xs.map Entry.pair) := by
+    (h : Holds s level root xs) : root.map Stored.hash = rootHash level (xs.map Entry.keyed) := by
   induction level generalizing root xs with
   | zero =>
     cases root with
@@ -358,7 +412,7 @@ theorem Holds.hash {s : Model} (good : s.Good) {level : Nat} {root : Option Stor
           intro d hd
           have := ih (children d (List.mem_range.mp hd))
           rw [List.filter_map]
-          change _ = Option.map _ (rootHash below ((xs.filter fun e => decide (digit below e.key = d)).map Entry.pair))
+          change _ = Option.map _ (rootHash below ((xs.filter fun e => decide (digit below e.key = d)).map Entry.keyed))
           rw [← this]
           cases Children.get? (parts.map Prod.snd) d <;> rfl
         · intro p hp
@@ -456,16 +510,21 @@ theorem reads_level {s : Model} {layout : Layout} {level : Nat} {root : Stored} 
     cases order with
     | nil => exact absurd (List.nil_perm.mp orderPerm) ne
     | cons first others =>
-      obtain ⟨_, _, a, atom, kind⟩ := ok first (by simp)
+      obtain ⟨_, _, a, atom, kind, _⟩ := ok first (by simp)
       simp only [List.map_cons, List.head?_cons]
       refine .bind (reads_atom? atom) fun b hb => ?_
       subst hb
       have : Reads ((((first :: others).map fun e => (e.edge.link, e.child.link)).mapM
           (readEntry (store layout)))) s (· = (first :: others).map id) := by
         refine Reads.mapM_map fun e he => ?_
-        refine .bind (reads_stored (ok e he).1) fun x hx => ?_
-        refine .bind (reads_stored (ok e he).2.1) fun y hy => .pure ?_
-        simp [hx, hy]
+        obtain ⟨edgeOk, childOk, b, batom, _, key⟩ := ok e he
+        refine .bind (reads_atom? batom) fun c hc => ?_
+        subst hc
+        refine .bind (reads_stored edgeOk) fun x hx => ?_
+        refine .bind (reads_stored childOk) fun y hy => .pure ?_
+        subst hx hy
+        cases e
+        simp_all
       split
       · rename_i eq
         simp only [Option.some.injEq] at eq
@@ -684,6 +743,72 @@ theorem reads_entries {s : Model} {layout : Layout} {level : Nat} {root : Option
           rcases hy with hy | ⟨n, rfl, hy, hx⟩
           · exact .inl (hy.trans perm)
           · exact .inr ⟨n, rfl, hy, perm.length_eq ▸ hx⟩
+
+/-- Listing under a prefix always succeeds, and gives exactly the entries whose keys start with it. -/
+theorem reads_under {s : Model} {layout : Layout} {level : Nat} {root : Option Stored} {xs : List Entry}
+    (h : Holds s level root xs) (digits : List Nat) :
+    Reads (under (store layout) root digits level) s fun ys =>
+      ys.Perm (xs.filter fun e => prefixed level digits e.key) := by
+  induction level generalizing root xs digits with
+  | zero =>
+    rw [under.eq_def]
+    cases digits with
+    | nil =>
+      refine (reads_entries h none).weaken fun ys hy => ?_
+      rcases hy with hy | ⟨_, eq, _⟩
+      · have : ∀ l, xs.filter (fun e => prefixed l [] e.key) = xs := fun l =>
+          List.filter_eq_self.mpr fun e _ => by cases l <;> rfl
+        rw [this]; exact hy
+      · cases eq
+    | cons d ds =>
+      cases root with
+      | none => unfold Holds at h; subst h; exact .pure (by simp)
+      | some root =>
+        refine .bind (reads_level h) fun l hl => ?_
+        cases l with
+        | leaf found => exact .pure (hl.filter _)
+        | branch children => obtain ⟨_, _, eq, _⟩ := hl; omega
+  | succ below ih =>
+    rw [under.eq_def]
+    cases digits with
+    | nil =>
+      refine (reads_entries h none).weaken fun ys hy => ?_
+      rcases hy with hy | ⟨_, eq, _⟩
+      · have : ∀ l, xs.filter (fun e => prefixed l [] e.key) = xs := fun l =>
+          List.filter_eq_self.mpr fun e _ => by cases l <;> rfl
+        rw [this]; exact hy
+      · cases eq
+    | cons d ds =>
+      cases root with
+      | none => unfold Holds at h; subst h; exact .pure (by simp)
+      | some root =>
+        refine .bind (reads_level h) fun l hl => ?_
+        cases l with
+        | leaf found => exact .pure (hl.filter _)
+        | branch children =>
+          obtain ⟨_, below', eq, nodup, lt, holds⟩ := hl
+          cases eq
+          by_cases small : d < 16
+          · show Reads (under (store layout) (children.get? d) ds below) s _
+            refine (ih (holds d small) ds).weaken fun ys hy => ?_
+            refine hy.trans (.of_eq ?_)
+            rw [List.filter_filter]
+            apply List.filter_congr
+            intro e _
+            simp only [prefixed]
+            exact Bool.and_comm _ _
+          · have missing : children.get? d = none :=
+              Children.get?_none fun c hc eq => small (eq ▸ lt c hc)
+            show Reads (under (store layout) (children.get? d) ds below) s _
+            rw [missing]
+            refine (ih (root := none) (xs := []) (by simp [Holds]) ds).weaken fun ys hy => ?_
+            have empty : xs.filter (fun e => prefixed (below + 1) (d :: ds) e.key) = [] := by
+              rw [List.filter_eq_nil_iff]
+              intro e _ hp
+              simp only [prefixed, Bool.and_eq_true, beq_iff_eq] at hp
+              exact small (hp.1 ▸ digit_lt below e.key)
+            rw [empty]
+            simpa using hy
 
 /-! ### Writing -/
 
@@ -952,7 +1077,7 @@ theorem meets_update {s : Model} {layout : Layout} {level : Nat} {root : Option 
 theorem update_hash {layout : Layout} {s t : Model} {level : Nat} {root r : Option Stored} {xs : List Entry}
     {remove : List Hash} {add : List Entry} (good : s.Good) (h : Holds s level root xs)
     (ok : ∀ e ∈ add, e.Ok s) (updated : update (store layout) root remove add level s = .ok (r, t)) :
-    r.map Stored.hash = rootHash level ((edited remove add xs).map Entry.pair) := by
+    r.map Stored.hash = rootHash level ((edited remove add xs).map Entry.keyed) := by
   obtain ⟨goodt, _, holds⟩ := meets_update h ok good r t updated
   exact holds.hash goodt
 

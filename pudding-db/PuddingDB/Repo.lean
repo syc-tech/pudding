@@ -35,6 +35,12 @@ def pointer? (log : Log) (commit : Commit) (scope name : String) : IO (Option Ta
 def pointers (log : Log) (commit : Commit) (scope : String) : IO (Array (String × Target)) := do
   return (← readPointers log.store commit.state scope).toArray.qsort fun a b => a.1 < b.1
 
+/-- The pointers of a scope whose names start with a prefix, in name order. Only the part of the tree that
+holds them is read. A prefix that no valid name can start with gives none. -/
+def pointersUnder (log : Log) (commit : Commit) (scope pre : String) : IO (Array (String × Target)) := do
+  unless Tree.validName pre do return #[]
+  return (← readPointersUnder log.store commit.state scope pre).toArray.qsort fun a b => a.1 < b.1
+
 /-- The stored objects that make up a scope: its members and pointer targets, but not layouts. -/
 def scopeObjects (log : Log) (commit : Commit) (scope : String) : IO (Array Stored) := do
   return (← readObjects log.store commit.state scope).toArray
