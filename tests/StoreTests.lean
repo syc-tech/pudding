@@ -560,7 +560,7 @@ private def prefixes (dir : System.FilePath) : IO Unit := do
   for magic in [0x5055444400000004, 0x5055444400000005] do
     let old := dir / "old.pudding"
     IO.FS.writeBinFile old (putWord (putWord .empty magic) 1 ++ ByteArray.mk (Array.replicate (3 * 4096) 0))
-    check (((← failure (Log.open old)).splitOn "older format").length > 1) s!"an older file, {magic}"
+    check (((← failure (Log.open old)).splitOn "Run `pudding migrate`").length > 1) s!"an older file, {magic}"
 
 def main : IO Unit := IO.FS.withTempDir fun dir => do
   sha

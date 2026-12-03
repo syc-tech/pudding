@@ -44,7 +44,12 @@ def Pudding.runCLI (args : List String) (registry : Plugins.Registry names) : IO
       for p in r.conflicts do IO.eprintln s!"conflict: {p} changed on disk and in the database"
       throw (IO.userError "nothing was synced; make the conflicting files match one side, then sync again")
   | ["migrate"] =>
-    IO.println s!"Converted and checked {← PuddingDB.History.migrate root} commit(s). The old files are unchanged."
+    if let some (format, count) ← PuddingDB.History.upgrade root then
+      IO.println s!"Upgraded {count} commit(s) from format {format}, and checked every version. The original is kept as .pudding/store.pudding.format{format}."
+    else if ← (PuddingDB.History.currentPath root).pathExists then
+      IO.println "The database is already in the current format."
+    else
+      IO.println s!"Converted and checked {← PuddingDB.History.migrate root} commit(s). The old files are unchanged."
   | ["export", destination] =>
     let count ← Pudding.exportSite root destination
     IO.println s!"Exported {count} Markdown page(s) to {destination}"

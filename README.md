@@ -118,6 +118,22 @@ edges, and that nothing is stored twice.
 
 ### Older databases
 
+The log is in format 6. `lake exe pudding migrate` upgrades a log in format 4
+or 5. Those formats store values, commits and the leaves of trees as format 6
+does, and differ only in how trees are split, so the upgrade reads every
+version without knowing the older layout. It checks every hash of the original,
+writes each version into a new log, then reads every version back and compares
+it with the original. Only then does the new file replace the old one, and the
+original is kept as `store.pudding.formatN`. Commit IDs stay the same, because
+they depend only on what each version holds.
+
+Any change to how something is stored needs a new format number, an upgrade
+from the one before, and a fixture: `tests/fixtures/formats/formatN.pudding`
+holds the same history (`tests/FormatHistory.lean`), written by the program of
+each format with `lake exe formatFixture`. `lake exe upgradeTests` checks that
+each older fixture upgrades to exactly the commits that the current program
+writes for that history, and that the current fixture still opens.
+
 Run `lake exe pudding migrate` to convert a version 3 database. It compares
 every version with the original before putting the new file in place, and does
 not change the old files. Commit IDs do change. Until an older database has
@@ -285,7 +301,7 @@ def hello : Pudding.Page :=
 | `lake exe pudding api` | Write the public site response to standard output as JSON. |
 | `lake exe pudding ui [response.json]` | Render a response from a file or standard input to `dist/`. |
 | `lake exe pudding import` | Refresh the database from the site's Markdown files. Deleted sources drop out. DB-authored pages at other routes and values in other scopes are retained. |
-| `lake exe pudding migrate` | Convert a version 3 database, checking every version first. |
+| `lake exe pudding migrate` | Upgrade a format 4 or 5 database, or convert a version 3 one, checking every version first. |
 | `lake exe pudding render` | Render stored pages to HTML and copy static assets. Works with the Markdown sources and YAML removed. |
 | `lake exe pudding export ../exported-docs` | Write page bodies as plain Markdown into a new directory, preserving relative paths. Use a destination outside the site to keep exports out of future imports. |
 

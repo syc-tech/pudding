@@ -142,3 +142,16 @@ lean_exe pudding where
 lean_exe «pudding-db» where
   root := `DatabaseMain
   srcDir := "pudding-db"
+
+lean_exe formatFixture where
+  root := `MakeFormatFixture
+  srcDir := "tests"
+
+/-- Code that tests share. -/
+lean_lib TestSupport where
+  srcDir := "tests"
+  roots := #[`FormatHistory]
+
+lean_exe upgradeTests where
+  root := `UpgradeTests
+  srcDir := "tests"

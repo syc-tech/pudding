@@ -3,6 +3,7 @@ import PuddingDB.Repo
 import PuddingDB.Merge
 import PuddingDB.View
 import PuddingDB.Legacy
+import PuddingDB.Upgrade
 import Leancrypto.Codec.Hex
 
 /-! Checked transactions on top of the versioned store in `Repo`. -/
@@ -161,6 +162,33 @@ def publish (root : System.FilePath) (author : String) (tx : Transaction) : IO (
       let log ← Log.open (currentPath root) (writable := true)
       let commit ← Repo.commit log author tx.message changes.toArray moves.toArray (base.commit.map (·.link))
       return .ok (hexId commit.hash)
+
+/-- Upgrade the database from an older format of the log, if it is in one. Every version is compared with
+the original before the new file takes its place, and the original is kept beside it as
+`store.pudding.formatN`. Commit IDs stay the same, since they depend only on what each version holds.
+Returns the older format and the number of commits. -/
+def upgrade (root : System.FilePath) : IO (Option (Nat × Nat)) := withLock root do
+  let path := currentPath root
+  unless ← path.pathExists do return none
+  let old ← Log.open path (older := true)
+  if old.format == Log.currentFormat then return none
+  let kept := path.addExtension s!"format{old.format}"
+  if ← kept.pathExists then throw (IO.userError s!"{kept} already exists. Move it aside, then upgrade again.")
+  let temporary := path.addExtension "upgrading"
+  for stale in [temporary, temporary.addExtension "index"] do
+    if ← stale.pathExists then IO.FS.removeFile stale
+  let count ← try Upgrade.rewrite old temporary catch e =>
+    for written in [temporary, temporary.addExtension "index"] do
+      if ← written.pathExists then IO.FS.removeFile written
+    throw e
+  -- Keep a copy of the original first, so that replacing it is a single step that leaves one or the other.
+  IO.FS.writeBinFile kept (← IO.FS.readBinFile path)
+  (← File.open kept (writable := true)).sync
+  IO.FS.rename temporary path
+  let index := temporary.addExtension "index"
+  if ← index.pathExists then IO.FS.rename index (path.addExtension "index")
+  if let some parent := path.parent then (← File.open parent).sync
+  return some (old.format, count)
 
 /-- Convert a version 3 database. Every version is compared with the original before the new file is put
 in place. The old files are not changed. Commit IDs do change. Returns the number of commits. -/
