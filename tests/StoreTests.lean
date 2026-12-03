@@ -203,12 +203,15 @@ private def views (dir : System.FilePath) : IO Unit := do
       check (found.length == expected.length && expected.all found.contains) "every combination of known parts"
 
 /-- Random tree edits, with everything that the theorems say about them checked after each one. -/
-private def treeEdits [Monad m] (store : Store m) (seed steps : Nat) : m (List String × Option Hash) := do
+private def treeEdits [Monad m] (store : Store m) (seed steps : Nat) (named := false) :
+    m (List String × Option Hash) := do
   let mut errors := []
   let mut rng := seed
   let mut root : Option Stored := none
   let mut model : List Tree.Entry := []
-  let edge ← store.putAtom Tree.memberAtom
+  let member ← store.putAtom Tree.memberAtom
+  -- Pointer names with long shared prefixes, so that the tree skips the digits they share.
+  let prefixes := #["row/r", "row/r1", "row/r12", "meta/", "a", "row/r1234567890/"]
   for step in [0:steps] do
     let mut add := []
     let mut remove := []
@@ -222,7 +225,14 @@ private def treeEdits [Monad m] (store : Store m) (seed steps : Nat) : m (List S
       let child ← putValue store value
       let again ← getValue store child.link
       unless again == value && child.hash == value.hash do errors := "a value was not read back exactly" :: errors
-      unless add.any fun (e : Tree.Entry) => e.child.hash == child.hash do add := ⟨edge, child, Tree.hashKey child.hash⟩ :: add
+      if named then
+        let name := prefixes[rng / 2 ^ 40 % prefixes.size]! ++ toString (rng / 2 ^ 20 % 40)
+        let edge ← store.putAtom ⟨.pointer, name⟩
+        unless add.any fun (e : Tree.Entry) => e.key == Tree.nameKey name do
+          add := ⟨edge, child, Tree.nameKey name⟩ :: add
+      else
+        unless add.any fun (e : Tree.Entry) => e.child.hash == child.hash do
+          add := ⟨member, child, Tree.hashKey child.hash⟩ :: add
     root ← Tree.update store root remove add
     model := Tree.edited remove add model
     unless root.map Stored.hash == Tree.rootHash Tree.levels (model.map Tree.Entry.keyed) do
@@ -233,6 +243,12 @@ private def treeEdits [Monad m] (store : Store m) (seed steps : Nat) : m (List S
       unless ((← Tree.find? store root e.key).map Tree.Entry.key) == some e.key do errors := "a missing entry" :: errors
     for key in remove do
       unless (← Tree.find? store root key).isSome == model.any (·.key == key) do errors := "a removed entry" :: errors
+    if named then
+      for pre in prefixes ++ #["", "row/", "row/r12", "row/r123", "row/r19", "b", "row/r1234567890/3"] do
+        let digits := NameKey.nameDigits pre
+        let expected := model.filter fun e => Tree.prefixed Tree.levels digits e.key
+        unless sorted (← Tree.under store root digits) == sorted expected do
+          errors := s!"step {step}: the wrong entries under {pre}" :: errors
   return (errors, root.map Stored.hash)
 
 /-- The theorems are about the model, so show that it really runs, and that the log agrees with it. -/
@@ -240,6 +256,8 @@ private def models (dir : System.FilePath) : IO Unit := do
   let log ← Log.open (dir / "models.pudding") (writable := true)
   let (errors, expected) ← treeEdits log.store 7 24
   check (errors.isEmpty && expected.isSome) s!"trees in the log: {errors}"
+  let (errors, expected) ← treeEdits log.store 9 40 (named := true)
+  check (errors.isEmpty && expected.isSome) s!"trees of names in the log: {errors}"
   let exact := fun (s : Model) (h : Hash) =>
     (List.range s.size).find? fun i => (s.objects i).any fun o => o.hash == h
   let plain : Model.Layout := { space := fun _ _ => 0, locate := exact }
@@ -253,6 +271,9 @@ private def models (dir : System.FilePath) : IO Unit := do
     match (treeEdits (Model.store layout) 7 (if name.startsWith "an index" then 1 else 8)) ⟨fun _ => none, 5⟩ with
     | .ok ((errors, root), _) => check (errors.isEmpty && root.isSome) s!"trees in a model with {name}: {errors}"
     | .error e => throw (IO.userError s!"a model with {name} failed: {e}")
+  match (treeEdits (Model.store plain) 9 12 (named := true)) ⟨fun _ => none, 5⟩ with
+  | .ok ((errors, root), _) => check (errors.isEmpty && root.isSome) s!"trees of names in a model: {errors}"
+  | .error e => throw (IO.userError s!"a model with names failed: {e}")
   let ((_, short), _) ← IO.ofExcept <| ((treeEdits (Model.store plain) 7 8) ⟨fun _ => none, 0⟩).mapError IO.userError
   let (_, fromLog) ← treeEdits (← Log.open (dir / "models2.pudding") (writable := true)).store 7 8
   check (short == fromLog) "the model and the log give the same root"
@@ -536,9 +557,10 @@ private def prefixes (dir : System.FilePath) : IO Unit := do
   let c2 ← commit other "me" "early half" #[] ((names.take half).toArray.map move)
   check (c2.state.hash == c.state.hash) "equal pointers have one hash"
   -- An older file is refused, not misread.
-  let old := dir / "old.pudding"
-  IO.FS.writeBinFile old (putWord (putWord .empty 0x5055444400000004) 1 ++ ByteArray.mk (Array.replicate (3 * 4096) 0))
-  check (((← failure (Log.open old)).splitOn "older format").length > 1) "an older file"
+  for magic in [0x5055444400000004, 0x5055444400000005] do
+    let old := dir / "old.pudding"
+    IO.FS.writeBinFile old (putWord (putWord .empty magic) 1 ++ ByteArray.mk (Array.replicate (3 * 4096) 0))
+    check (((← failure (Log.open old)).splitOn "older format").length > 1) s!"an older file, {magic}"
 
 def main : IO Unit := IO.FS.withTempDir fun dir => do
   sha

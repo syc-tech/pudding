@@ -81,9 +81,10 @@ def Index.insert (ix : Index) (h : Hash) (offset : Nat) : IO Unit := do
 
 private def page := 4096
 def dataStart := 3 * page
-/-- Format 5 places pointers by name. Format 4 placed them by the hash of the name. -/
-private def logMagic : UInt64 := 0x5055444400000005
-private def olderMagic : UInt64 := 0x5055444400000004
+/-- Format 6 skips the tree levels at which all keys have the same digit. Format 5 had a node for every
+level, and format 4 placed pointers by the hash of their names. -/
+private def logMagic : UInt64 := 0x5055444400000006
+private def olderMagics : List UInt64 := [0x5055444400000004, 0x5055444400000005]
 
 /-- The only record that changes. `commit` is 0 before the first commit. -/
 structure Tip where
@@ -390,8 +391,8 @@ def Log.open (path : System.FilePath) (writable := false) : IO Log := do
   if writable && !(← path.pathExists) then create path
   let file ← File.open path writable
   let header ← file.read 0 16
-  if header.size == 16 && getWord header 0 == olderMagic then
-    corrupt "this database uses an older format, which placed pointers by the hash of their names"
+  if header.size == 16 && olderMagics.contains (getWord header 0) then
+    corrupt "this database uses an older format of its trees"
   unless header.size == 16 && getWord header 0 == logMagic do corrupt "this is not a Pudding database"
   let id := getWord header 8
   let tip ← readTip file id

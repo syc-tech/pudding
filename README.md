@@ -76,7 +76,8 @@ for each commit in between. Members of a scope have no order, and are placed by
 their hash. Pointers are placed by their names, so they are in name order, and
 the pointers whose names share a prefix, such as `row/` or `files/docs/`, are
 read without reading the others. A pointer name has at most 256 bytes of UTF-8
-and no zero byte.
+and no zero byte. A tree has no node for a digit that all of its keys share, so
+a long common prefix does not add a chain of nodes that every change rewrites.
 
 **Pointers.** Objects never change. A named pointer can be moved to another
 object, in the same transaction as any other change. A pointer can also have a
