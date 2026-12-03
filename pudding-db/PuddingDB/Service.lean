@@ -75,7 +75,7 @@ def handle (root : System.FilePath) (args : Lean.Json) : IO Lean.Json := do
       | .error (.invalid msg) => return err "invalid_transaction" (toJson msg)
       | .error (.conflict h keys) =>
         return err "conflict" (Lean.Json.mkObj [("head", toJson h), ("scopes", toJson keys)])
-  unless ["read","public","query","pointer"].contains op do return err "unknown_operation"
+  unless ["read","public","query","pointer","pointers"].contains op do return err "unknown_operation"
   if op == "read" && actor.user.role != .admin then return err "forbidden"
   let head ← Version.current root
   let commit? : Except String (Option String) := match args.getObjVal? "commit" with
@@ -91,6 +91,11 @@ def handle (root : System.FilePath) (args : Lean.Json) : IO Lean.Json := do
     let .ok name := args.getObjValAs? String "name" | return err "invalid_request"
     unless visible scope do return err "forbidden"
     return Lean.Json.mkObj [("id", toJson id), ("target", toJson (← version.pointer? scope name))]
+  if op == "pointers" then
+    let .ok scope := args.getObjValAs? String "scope" | return err "invalid_request"
+    let pre := (args.getObjValAs? String "prefix").toOption.getD ""
+    unless visible scope do return err "forbidden"
+    return Lean.Json.mkObj [("id", toJson id), ("pointers", toJson ((← version.pointersUnder scope pre).map fun (name, target) => ({ name, target } : Named)))]
   if op == "read" then
     let parents ← version.parents
     let view : Socket.Checkout := ⟨id, parents.map (·.1), parents.map (·.2),
@@ -111,7 +116,9 @@ def handle (root : System.FilePath) (args : Lean.Json) : IO Lean.Json := do
             Lean.Json.mkObj [("value", toJson v), ("origin", toJson o)]))
       return result
     | .error e => return err "invalid_query" (toJson e)
+  -- Public values are the scope's members and what its pointers refer to, such as the site's pages.
   let all ← version.state (· == publicScope)
-  return Lean.Json.mkObj [("id", toJson id), ("values", toJson (all.roots publicScope))]
+  let targets := (← version.pointersUnder publicScope "").map (·.2.value)
+  return Lean.Json.mkObj [("id", toJson id), ("values", toJson (all.roots publicScope ++ targets))]
 
 end PuddingDB.Service

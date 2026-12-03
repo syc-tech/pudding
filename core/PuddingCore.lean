@@ -8,6 +8,7 @@ import PuddingCore.Markdown
 import PuddingCore.Outline
 import PuddingCore.Text
 import PuddingCore.Templates
+import PuddingCore.Site
 
 namespace Pudding
 
@@ -53,24 +54,46 @@ where
 
 def databasePath := PuddingDB.History.currentPath
 
+/-- A snapshot to edit. The site's pages are pointers, one per address, but applications see them as values
+of the public scope. Publishing turns changes to those values back into pointer moves. -/
 structure Workspace where
   base : String
+  /-- What applications see: each scope's members, with the site's pages among the public values. -/
   stored : PuddingDB.Store
+  /-- The members as they are stored. -/
+  members : PuddingDB.Store
+  /-- The site's pages as they are stored. -/
+  pages : Array Page
   initialized : Bool
   client : Option PuddingDB.Socket.Client
+
+private def withPages (members : PuddingDB.Store) (pages : Array Page) : IO PuddingDB.Store :=
+  IO.ofExcept (pages.foldlM (fun db p => db.insert p PuddingDB.publicScope) members)
 
 def checkout (root : System.FilePath) : IO Workspace := do
   if let some c ← PuddingDB.Socket.configured then
     let view ← c.checkout
-    let data ← IO.ofExcept (PuddingDB.History.applyChanges .empty view.changes)
-    return ⟨view.id, data, view.parent.isSome || !data.isEmpty, some c⟩
+    let members ← IO.ofExcept (PuddingDB.History.applyChanges .empty view.changes)
+    -- Read from the same version as the members.
+    let pages := (Site.pagesOf (← c.pointers view.id PuddingDB.publicScope).toList).toArray
+    return ⟨view.id, ← withPages members pages, members, pages,
+      view.parent.isSome || !members.isEmpty || !pages.isEmpty, some c⟩
   let head ← PuddingDB.History.Version.current root
-  let state ← head.state
-  return ⟨head.id, state, head.commit.isSome, none⟩
+  let members ← head.state
+  let pages ← Site.pages head
+  return ⟨head.id, ← withPages members pages, members, pages, head.commit.isSome, none⟩
 
+/-- Commit an edited snapshot. Its pages become pointer moves (`Site.moves_exact`). Pages that an older
+version kept as members of the public scope become pointers too. -/
 def Workspace.publish (w : Workspace) (root : System.FilePath) (next : PuddingDB.Store)
     (author message : String) : IO (Except String String) := do
-  let tx := { base := w.base, strict := some true, changes := PuddingDB.History.diff w.stored next, message }
+  let found := (next.roots PuddingDB.publicScope).filterMap fun v =>
+    ((PuddingDB.decode v : Except String Page).toOption).map (v, ·)
+  let members := found.foldl (fun db (v, _) => db.eraseValue PuddingDB.publicScope v) next
+  let moves ← match Site.moves w.pages.toList (found.map (·.2)).toList with
+    | .ok moves => pure moves.toArray
+    | .error e => return .error e
+  let tx := { base := w.base, strict := some true, changes := PuddingDB.History.diff w.members members, moves := some moves, message }
   if let some c := w.client then return ← c.commit tx
   return (← PuddingDB.History.publish root author tx).mapError (fun e => s!"Commit refused: {repr e}")
 

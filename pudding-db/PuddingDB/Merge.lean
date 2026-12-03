@@ -680,4 +680,39 @@ theorem publish_exact {t u v : Model} {changes changes' : List Change} {moves mo
   exact ⟨old, state, merge ▸ holds, read⟩
 
 end Code
+
+/-! ### One pointer moved alone -/
+
+/-- A commit that only moves one pointer, away from where it was at the base. After the merge, that pointer
+is where the move says, and every member and every other pointer is as it is now. The move conflicts exactly
+when someone else has also moved that pointer since the base, to somewhere else. -/
+theorem merge_one_move {before now : State} {m : Move} (moved : m.target ≠ before.pointer m.scope m.name) :
+    (State.merge before (before.after [] [m]) now).pointer m.scope m.name = m.target ∧
+    (∀ scope name, ¬ (scope = m.scope ∧ name = m.name) →
+      (State.merge before (before.after [] [m]) now).pointer scope name = now.pointer scope name) ∧
+    (∀ scope v, (State.merge before (before.after [] [m]) now).members scope v ↔ now.members scope v) ∧
+    (State.PointersConflict before (before.after [] [m]) now m.scope ↔
+      now.pointer m.scope m.name ≠ before.pointer m.scope m.name ∧ m.target ≠ now.pointer m.scope m.name) := by
+  have here : (before.after [] [m]).pointer m.scope m.name = m.target :=
+    after_pointer (by simp) (List.mem_singleton_self m)
+  have other : ∀ scope name, ¬ (scope = m.scope ∧ name = m.name) →
+      (before.after [] [m]).pointer scope name = before.pointer scope name := fun scope name ne =>
+    after_pointer_other fun m' hm' eq => ne (by
+      rw [List.mem_singleton] at hm'
+      subst hm'
+      exact ⟨eq.1.symm, eq.2.symm⟩)
+  refine ⟨?_, fun scope name ne => ?_, fun scope v => ?_, ?_⟩
+  · simp only [State.merge, here, moved, ↓reduceIte]
+  · simp only [State.merge, other scope name ne, ↓reduceIte]
+  · simp [State.merge, State.after]
+  · constructor
+    · rintro ⟨name, mine, ne, base⟩
+      by_cases h : name = m.name
+      · subst h
+        rw [here] at mine ne
+        exact ⟨fun e => base e.symm, ne⟩
+      · exact absurd (other _ _ fun e => h e.2) mine
+    · rintro ⟨changed, ne⟩
+      exact ⟨m.name, by rw [here]; exact moved, by rw [here]; exact ne, fun e => changed e.symm⟩
+
 end PuddingDB.Repo

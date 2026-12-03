@@ -175,6 +175,8 @@ Lean proves these facts, using only its standard axioms:
 | `Value.eq_of_beq` and the `LawfulBEq Value` instance | `==` is true exactly when two values are equal. |
 | `Repo.reads_plan` | Planning a commit always gives an answer. It reports a conflict exactly when `State.Conflict` holds, and an invalid proposal exactly when it is not `Valid`. Otherwise, the edits left to make give exactly `State.merge`, and are all allowed. |
 | `Repo.publish_exact` | If planning finds no problem and the commit succeeds, the new version is exactly the merge. |
+| `Repo.merge_one_move` | A commit that moves one pointer changes only that pointer, and is refused exactly when someone else has moved it elsewhere since the commit's base. |
+| `Site.pagesOf_nodup`, `Site.moves_exact` | The site has at most one page at each address. Committing an edited snapshot of the site gives exactly its pages, and two pages at one address are refused. |
 | `loadState_exact`, `loadState_clash` | Loading a view gives exactly the objects and triples that can be reached from the visible scopes. It fails only if two different visible values have the same hash, and then it always fails. |
 | `View.mem_select` | A type query over an exact view returns exactly the visible values that match. |
 | `Stored.holds_exact` | With an exact view, Datalog starts from exactly the visible triples and type matches. |
@@ -457,7 +459,10 @@ site's own namespace, which only administrators can publish to; `/USER` and
 `/GROUP` list their pages. Users and groups share one set of names, and paths
 of the site itself, such as `account`, `api` and `editor`, are reserved. Anyone
 can create a group on their account page; its owners add members, remove them
-and make them owners, and its members can publish to it. Published pages have
+and make them owners, and its members can publish to it. Each page is a pointer
+named by its address, so there is never more than one page at an address. If two
+people publish or take down a page at the same address at the same moment, the
+second is refused and asked to look again. Published pages have
 their own stylesheet, and work without a network. Math is typeset with KaTeX and diagrams are drawn with Penrose.
 Both are built into the program, with KaTeX's fonts, so neither the editor nor
 published pages load anything from another site, and `pudding render` copies

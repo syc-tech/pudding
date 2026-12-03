@@ -161,13 +161,30 @@ def main : IO Unit := IO.FS.withTempDir fun root => do
   let (r2, _) ← Room.share root room boU .approve
   room := r2
   check (room.proposal.isSome) "one approval is not enough"
-  let before ← (← History.Version.current root).state (· == publicScope)
-  check ((before.query Page publicScope).toOption.getD #[]).isEmpty "nothing is public yet"
+  check (← Room.publicPages root).isEmpty "nothing is public yet"
   let (r3, _) ← Room.share root room adaU .approve
   room := r3
   check room.proposal.isNone "everyone agreed"
-  let after ← (← History.Version.current root).state (· == publicScope)
-  check (((after.query Page publicScope).toOption.getD #[]).map (·.path) == #["ada/euler.html"]) "published at /ada/euler"
+  check (((← Room.publicPages root).map (·.path)) == #["ada/euler.html"]) "published at /ada/euler"
+  -- Two people who started from the same version both publish at one address. The second is refused,
+  -- rather than leaving two pages at /ada/race.
+  let start ← History.Version.current root
+  let first : Page := ⟨"ada/race.html", "First", #[]⟩
+  let second : Page := ⟨"ada/race.html", "Second", #[]⟩
+  check ((← Room.moveAddress root ada.id start first.path "Publish" (some (Site.target first))).isOk) "the first publish"
+  let late ← Room.moveAddress root bo.id start second.path "Publish" (some (Site.target second))
+  check (match late with | .error e => e.startsWith "Someone else changed /ada/race" | .ok _ => false) s!"the second is refused: {late.toOption}"
+  check (((← Room.publicPages root).filter (·.path == first.path)).map (·.title) == #["First"]) "one page at /ada/race"
+  -- Publishing the same page again, or from the current version, is fine.
+  check ((← Room.moveAddress root bo.id start first.path "Publish" (some (Site.target first))).isOk) "the same page again"
+  check ((← Room.publishPage root bo.id second).isOk) "a later publish replaces it"
+  check (((← Room.publicPages root).filter (·.path == first.path)).map (·.title) == #["Second"]) "replaced"
+  -- Taking it down at the same moment as someone else replaces it is refused too.
+  let start ← History.Version.current root
+  check ((← Room.publishPage root ada.id first).isOk) "replaced again"
+  check ((← Room.moveAddress root bo.id start first.path "Unpublish" none) matches .error _) "a stale take-down is refused"
+  check ((← Room.unpublishPage root bo.id first.path).isOk) "a current take-down"
+  check (!((← Room.publicPages root).any (·.path == first.path))) "taken down"
   -- A group's members can publish into its namespace; others cannot.
   let .success _ boToken ← Auth.login root "bo" "a long enough password" | throw (IO.userError "login")
   let some boP ← Auth.authenticate root boToken | throw (IO.userError "auth")

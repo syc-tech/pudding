@@ -82,6 +82,18 @@ def Version.pointer? (v : Version) (scope name : String) : IO (Option Target) :=
   | some log, some commit => Repo.pointer? log commit scope name
   | _, _ => return none
 
+/-- A pointer, as it is sent between processes. -/
+structure Named where
+  name : String
+  target : Target
+  deriving ToJson, FromJson
+
+/-- The pointers of a scope whose names start with a prefix, in name order. -/
+def Version.pointersUnder (v : Version) (scope pre : String) : IO (Array (String × Target)) := do
+  match v.log, v.commit with
+  | some log, some commit => Repo.pointersUnder log commit scope pre
+  | _, _ => return #[]
+
 private def idOf (log : Log) (link : Option Link) : IO String := do
   match link with
   | some link => return hexId (← log.hash link)

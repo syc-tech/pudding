@@ -405,6 +405,23 @@ def main : IO Unit := IO.FS.withTempDir fun dir => do
   let refreshed := (← Pudding.checkout dir).stored
   check ((← IO.ofExcept (refreshed.query First)) == #[item]) "preserve unrelated roots on import"
   check ((← IO.ofExcept (refreshed.query Pudding.Page publicScope)) == #[native]) "preserve native pages on import"
+  -- The site's pages are pointers named by their addresses, so a snapshot with two pages at one address is
+  -- refused, and pages an older version kept as public members become pointers on the next commit.
+  let w ← Pudding.checkout dir
+  check ((← Pudding.Site.pages (← History.Version.current dir)).map (·.path) == #["native.html"]) "pages are pointers"
+  let twin : Pudding.Page := { native with title := "Twin" }
+  let twice ← IO.ofExcept (w.stored.insert twin publicScope)
+  check ((← w.publish dir twice "test" "Two at one address") matches .error _) "two pages at one address"
+  let old : Pudding.Page := ⟨"old.html", "Old", #[]⟩
+  let head ← History.Version.current dir
+  check ((← History.publish dir "test"
+    { base := head.id, message := "An older page", changes := #[⟨publicScope, #[encode old], #[]⟩] }) matches .ok _) "an older page"
+  let w ← Pudding.checkout dir
+  check ((← IO.ofExcept (w.stored.query Pudding.Page publicScope)).size == 2) "an older page is seen"
+  discard <| IO.ofExcept (← w.publish dir w.stored "test" "Unchanged")
+  let head ← History.Version.current dir
+  check (((← Pudding.Site.pages head).map (·.path)).qsort (· < ·) == #["native.html", "old.html"]) "it became a pointer"
+  check (!((← head.state).roots publicScope).contains (encode old)) "and is no longer a member"
   for source in #["# Heading\n\n> A **bold** _quote_.",
       "- one\n  - nested\n- two", "4. four\n5. five", "- [x] done\n- [ ] pending",
       "| X | Y |\n|---|---|\n| [Link](x) | `code` |",

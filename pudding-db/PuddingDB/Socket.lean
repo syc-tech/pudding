@@ -106,6 +106,12 @@ def Client.checkout (c : Client) : IO Checkout := do
   if let .ok e := j.getObjValAs? String "error" then throw (IO.userError s!"Database checkout failed: {e}")
   IO.ofExcept (j.getObjValAs? Checkout "commit")
 
+/-- The pointers of a scope in one version, in name order. -/
+def Client.pointers (c : Client) (commit scope : String) : IO (Array (String × Repo.Target)) := do
+  let j ← c.request [("op", "pointers"), ("commit", toJson commit), ("scope", toJson scope)]
+  if let .ok e := j.getObjValAs? String "error" then throw (IO.userError s!"Database read failed: {e}")
+  return (← IO.ofExcept (j.getObjValAs? (Array Named) "pointers")).map fun p => (p.name, p.target)
+
 def Client.commit (c : Client) (tx : Transaction) : IO (Except String String) := do
   let j ← c.request [("op", "commit"), ("transaction", toJson tx)]
   if let .ok e := j.getObjValAs? String "error" then

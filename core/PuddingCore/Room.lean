@@ -3,6 +3,7 @@ import PuddingCore.MarkdownFormat
 import PuddingDB.History
 import PuddingCore.Auth
 import PuddingCore.Include
+import PuddingCore.Site
 
 /-! A notebook open for editing. The room holds every row of the notebook in memory, with every character
 edit made to it, and an ordered list of events that each browser reads from its own position. Edits are
@@ -169,18 +170,23 @@ def pageOf (room : Room) (space page root : String) : Page :=
 /-- The page a proposal would publish. -/
 def proposed (room : Room) (p : Proposal) : Page := pageOf room p.space p.page p.root
 
+/-- What a refused change to one address means to the person who made it. -/
+private def refused (path : String) : Rejection → String
+  | .conflict .. => s!"Someone else changed /{(path.dropEnd 5).toString} at the same moment. Look at it again, then try again."
+  | e => s!"{repr e}"
+
+/-- Move the pointer at one address, starting from the version `head`. Only that address changes. If
+someone else has changed it since `head`, this is refused rather than merged (`Repo.merge_one_move`). -/
+def moveAddress (root : System.FilePath) (author : String) (head : Version) (path what : String)
+    (target : Option Target) : IO (Except String String) := do
+  if (← head.pointer? publicScope path) == target then return .ok head.id
+  let tx : Transaction := { base := head.id, «message» := what, changes := #[], moves := some #[⟨publicScope, path, target⟩] }
+  return (← publish root author tx).mapError (refused path)
+
 /-- Put a page on the site, replacing any page at the same address. No other page changes. -/
 def publishPage (root : System.FilePath) (author : String) (page : Page) : IO (Except String String) := do
   if let .error e := page.checkedPath then return .error e
-  let head ← Version.current root
-  let state ← head.state (· == publicScope)
-  let old := (state.query Page publicScope).toOption.getD #[]
-  let remove := (old.filter (fun p => p.path == page.path && p != page)).map encode
-  if old.contains page then return .ok head.id
-  let tx : Transaction := { base := head.id, «message» := s!"Publish {page.path}", changes := #[⟨publicScope, #[encode page], remove⟩] }
-  match ← publish root author tx with
-  | .ok id => return .ok id
-  | .error e => return .error s!"{repr e}"
+  moveAddress root author (← Version.current root) page.path s!"Publish {page.path}" (some (Site.target page))
 
 /-- The namespace of a page's address: the part before the first `/`, or "" for the global one. -/
 def spaceOf (path : String) : String :=
@@ -191,20 +197,11 @@ def spaceOf (path : String) : String :=
 
 /-- Every page on the site. -/
 def publicPages (root : System.FilePath) : IO (Array Page) := do
-  let state ← (← Version.current root).state (· == publicScope)
-  return (state.query Page publicScope).toOption.getD #[]
+  Site.pages (← Version.current root)
 
 /-- Take a page off the site. -/
 def unpublishPage (root : System.FilePath) (author path : String) : IO (Except String String) := do
-  let head ← Version.current root
-  let state ← head.state (· == publicScope)
-  let old := (state.query Page publicScope).toOption.getD #[]
-  let remove := (old.filter (·.path == path)).map encode
-  if remove.isEmpty then return .ok head.id
-  let tx : Transaction := { base := head.id, «message» := s!"Unpublish {path}", changes := #[⟨publicScope, #[], remove⟩] }
-  match ← publish root author tx with
-  | .ok id => return .ok id
-  | .error e => return .error s!"{repr e}"
+  moveAddress root author (← Version.current root) path s!"Unpublish {path}" none
 
 /-- After an edit: approvals were for the old content, so they no longer count. -/
 def contentChanged (room : Room) : Room :=
