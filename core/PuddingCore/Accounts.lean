@@ -54,13 +54,56 @@ structure Group where
   members : Array String
   deriving BEq, ToJson, FromJson, Inhabited, Encode, Decode
 
+/-- What a grant leaves of its user's rights at the database socket: the scopes it may read and write, and
+the operations it may ask for. `none` leaves all of them. A grant never adds to what the account may do. -/
+structure Limits where
+  read : Option (Array String) := none
+  write : Option (Array String) := none
+  ops : Option (Array String) := none
+  deriving BEq, Inhabited, ToJson, FromJson, Encode, Decode
+
+/-- Whether a limit allows something. -/
+def Limits.allows (limit : Option (Array String)) (x : String) : Bool := limit.all (·.contains x)
+
+private def meet : Option (Array String) → Option (Array String) → Option (Array String)
+  | none, b => b
+  | a, none => a
+  | some a, some b => some (a.filter b.contains)
+
+/-- What is left after both limits: a grant made from a grant is narrower than both. -/
+def Limits.narrow (outer inner : Limits) : Limits :=
+  ⟨meet outer.read inner.read, meet outer.write inner.write, meet outer.ops inner.ops⟩
+
+/-- The limits of the session whose key is `id`, which is a grant. A grant made from another grant has that
+grant's key as `parent`, and ends when it does. -/
+structure Grant where
+  id : String
+  limits : Limits
+  parent : String := ""
+  deriving BEq, ToJson, FromJson, Encode, Decode
+
+/-- The grants that still hold: each has its session, and its parent, if it has one, still holds. -/
+partial def liveGrants (sessions : Array Session) (grants : Array Grant) : Array Grant :=
+  let next := grants.filter fun g =>
+    sessions.any (·.id == g.id) && (g.parent.isEmpty || grants.any (·.id == g.parent))
+  if next.size == grants.size then grants else liveGrants sessions next
+
+
 structure State where
   accounts : Array Account := #[]
   groups : Array Group := #[]
   sessions : Array Session := #[]
+  grants : Array Grant := #[]
   failures : Array Int := #[]
   registrations : Array Int := #[]
   deriving ToJson, FromJson
+
+/-- The sessions and grants that still hold. A session that was a grant ends with it, so it can never be
+taken for an ordinary session with all of its account's rights. -/
+def State.prune (s : Pudding.Auth.State) : Pudding.Auth.State :=
+  let live := liveGrants s.sessions s.grants
+  { s with grants := live,
+           sessions := s.sessions.filter fun v => !s.grants.any (·.id == v.id) || live.any (·.id == v.id) }
 
 def dir (root : System.FilePath) := root / ".pudding" / "auth"
 def accountsPath (root : System.FilePath) := dir root / "accounts.pudding"
@@ -94,6 +137,7 @@ def usersScope := "users"
 def groupsScope := "groups"
 def sessionsScope := "sessions"
 def limitsScope := "limits"
+def grantsScope := "grants"
 
 private def decodeAll [Decode α] (what : String) (pointers : Array (String × Repo.Target)) : IO (Array α) :=
   pointers.mapM fun (name, t) => match (decode t.value : Except String α) with
@@ -134,6 +178,7 @@ def load (root : System.FilePath) : IO State := do
     accounts := users.map fun u => ⟨u, (verifiers.get? u.id).getD ⟨"", ""⟩⟩
     groups := ← decodeAll "group" (← Repo.pointers log commit groupsScope)
     sessions := ← decodeAll "session" (← Repo.pointers log commit sessionsScope)
+    grants := ← decodeAll "grant" (← Repo.pointers log commit grantsScope)
     failures := ← limit "failures"
     registrations := ← limit "registrations" }
 
@@ -153,6 +198,7 @@ private def movesTo (scope : String) (now : Array (String × Repo.Target)) (next
 written first, so a new password works as soon as anything records it. The caller holds the exclusive site
 lock. -/
 def save (root : System.FilePath) (s : State) (author what : String) : IO Unit := do
+  let s := Pudding.Auth.State.prune s
   IO.FS.createDirAll (dir root)
   IO.Prim.setAccessRights (dir root) 0o700
   let verifiers := Std.HashMap.ofList (s.accounts.map fun a => (a.user.id, a.argon2idV1)).toList
@@ -172,7 +218,8 @@ def save (root : System.FilePath) (s : State) (author what : String) : IO Unit :
     movesTo usersScope (← now usersScope) (s.accounts.map fun a => (a.user.login, encode a.user)) ++
     movesTo groupsScope (← now groupsScope) (s.groups.map fun g => (g.name, encode g)) ++
     movesTo sessionsScope (← now sessionsScope) (s.sessions.map fun v => (v.id, encode v)) ++
-    movesTo limitsScope (← now limitsScope) #[("failures", encode s.failures), ("registrations", encode s.registrations)]
+    movesTo limitsScope (← now limitsScope) #[("failures", encode s.failures), ("registrations", encode s.registrations)] ++
+    movesTo grantsScope (← now grantsScope) (s.grants.map fun g => (g.id, encode g))
   if moves.isEmpty then return
   discard <| Repo.commit log author what #[] moves (head.map (·.link))
 
@@ -184,6 +231,7 @@ private def loadLegacy (root : System.FilePath) : IO State := do
   let fields := if fields.contains "registrations" then fields else fields.insert "registrations" (.arr #[])
   -- Account files written before groups have none.
   let fields := if fields.contains "groups" then fields else fields.insert "groups" (.arr #[])
+  let fields := if fields.contains "grants" then fields else fields.insert "grants" (.arr #[])
   let .ok state := fromJson? (Lean.Json.obj fields) | throw (IO.userError "Invalid host account store")
   return state
 
@@ -288,11 +336,6 @@ structure Edit {σ : Type} (c : Current σ) where
   user : String
   allowed : c.mayEdit user = true
 
-/-- Permission to commit anything, as an administrator. -/
-structure Admin {σ : Type} (c : Current σ) where
-  user : String
-  allowed : c.isAdmin user = true
-
 section
 variable {σ : Type} (c : Current σ)
 def Current.publish? (user space : String) : Option (Publish c space) :=
@@ -301,9 +344,35 @@ def Current.write? (user notebook : String) : Option (Write c notebook) :=
   if h : c.mayWrite user notebook then some ⟨user, h⟩ else none
 def Current.edit? (user : String) : Option (Edit c) :=
   if h : c.mayEdit user then some ⟨user, h⟩ else none
-def Current.admin? (user : String) : Option (Admin c) :=
-  if h : c.isAdmin user then some ⟨user, h⟩ else none
 end
+
+/-! ### The database socket
+
+A request to the database socket carries a token. Its authority is what the account may do now, narrowed
+by the token's grant, if it is one. -/
+
+section
+variable {σ : Type} (c : Current σ)
+/-- Whether an account may read a scope: administrators every scope, others the public one. -/
+def Current.mayRead (id scope : String) : Bool :=
+  (c.state.user? id).any fun u => u.role == .admin || scope == publicScope
+/-- What a request may read: what the account may read, narrowed by its grant. -/
+def Current.visible (id : String) (limits : Limits) (scope : String) : Bool :=
+  c.mayRead id scope && Limits.allows limits.read scope
+/-- Whether a request may commit to each of these scopes. -/
+def Current.mayCommit (id : String) (limits : Limits) (scopes : List String) : Bool :=
+  c.isAdmin id && scopes.all (Limits.allows limits.write)
+end
+
+/-- Permission to commit to exactly these scopes through the socket. -/
+structure CommitTo {σ : Type} (c : Current σ) (scopes : List String) where
+  user : String
+  limits : Limits
+  allowed : c.mayCommit user limits scopes = true
+
+def Current.commitTo? {σ : Type} (c : Current σ) (user : String) (limits : Limits) (scopes : List String) :
+    Option (CommitTo c scopes) :=
+  if h : c.mayCommit user limits scopes then some ⟨user, limits, h⟩ else none
 
 /-- Whoever runs the `pudding` command on the site's files. They can change the files directly, so they
 need no account. Only the command line and the tests make one; `capabilityTests` checks that. -/

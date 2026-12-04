@@ -26,14 +26,16 @@ open Pudding.Auth
   a `Write` and lets someone who edited a notebook take down what it published. `Room.save` commits the
   edits that `submit` accepted, each with a `Write`.
 - `Files.sync` takes an `Owner`, and `Workspace.publish` a `Writer`.
-- The socket service commits with an `Admin`, directly or through `Translate.put`. -/
+- The socket service commits with a `CommitTo` for every scope it changes, directly or through
+  `Translate.put`. -/
 def direct : List (String × String × Nat) := [
-  ("core/PuddingCore/Room.lean", "← publish ", 2),
-  ("core/PuddingCore/Files.lean", "← publish ", 1),
+  ("core/PuddingCore/Room.lean", " publish root", 1),
+  ("core/PuddingCore/Room.lean", " publish room.root", 1),
+  ("core/PuddingCore/Files.lean", " publish root", 1),
   ("core/PuddingCore.lean", "History.publish ", 1),
-  ("pudding-db/PuddingDB/Service.lean", "← publish ", 1),
+  ("pudding-db/PuddingDB/Service.lean", " publish root", 1),
   ("pudding-db/PuddingDB/Service.lean", "Translate.put ", 1),
-  ("pudding-db/PuddingDB/Translate.lean", "← publish ", 1),
+  ("pudding-db/PuddingDB/Translate.lean", " publish root", 1),
   ("core/PuddingCore/Accounts.lean", "Owner.commandLine", 1),
   ("core/PuddingCore/CLI.lean", "Owner.commandLine", 2)]
 
@@ -47,7 +49,9 @@ def main : IO Unit := do
   let mut problems := #[]
   for file in files do
     let text ← IO.FS.readFile file
-    for pattern in ["← publish ", "History.publish ", "Translate.put ", "Owner.commandLine"] do
+    -- A commit through a function that takes a permission is spelled `w.publish` or `UI.publish`, which
+    -- these do not match.
+    for pattern in [" publish root", " publish room.root", "History.publish ", "Translate.put ", "Owner.commandLine"] do
       let expected := ((direct.find? fun (f, p, _) => f == file.toString && p == pattern).map (·.2.2)).getD 0
       let found := count text pattern
       unless found == expected do

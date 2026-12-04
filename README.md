@@ -627,7 +627,7 @@ holds a user and the proof that those accounts allow them:
 | `Publish c space` | putting pages in a namespace and taking them down | `Room.publishPage`, `unpublishPage`, `moveAddress` |
 | `Write c notebook` | editing a notebook and sharing it | `Room.submit`, `Room.share` |
 | `Edit c` | changing the site's data as an editor | `Workspace.publish`, through a plugin's action |
-| `Admin c` | committing anything | the socket service's `commit` and `put` |
+| `CommitTo c scopes` | committing to exactly these scopes, as an administrator whose grant allows each | the socket service's `commit` and `put` |
 
 `σ` names one reading. A permission mentions it in its type, and `reading`
 returns only values whose type was fixed before `σ` existed, so a permission
@@ -643,3 +643,33 @@ Running it checks that the database is committed to directly only in the few
 places listed there, each of which takes a permission or an `Owner`, or saves
 edits that permissions allowed, and that only the command line makes an
 `Owner`.
+
+### The database socket and grants
+
+`lake exe pudding-db` serves the database on a local socket (port 55432, or
+`PUDDING_DB_LISTEN_PORT`). Each request is one frame: a four-byte big-endian
+length and a JSON object with an `op` and a `token`. `login` returns a token
+for an account, and `read`, `query`, `pointer`, `pointers`, `public`, `commit`
+and `put` use one. Administrators may read every scope and commit; others read
+only the public scope.
+
+A program should get only what it needs. `grant` returns a token for the
+socket that can do less than the token it was asked with: `read` and `write`
+list the scopes it may read and commit to, `ops` the operations it may ask
+for, and `seconds` how long it lasts, at most thirty days. Any list left out
+keeps what the asking token had.
+
+```json
+{"op": "grant", "token": "…", "read": ["data"], "write": ["data"], "ops": ["query", "commit"], "seconds": 86400}
+```
+
+At each request, a grant can do what its account may do now and its limits
+allow, so a grant never adds to an account: a reader's grant to write still
+cannot commit. A grant made from a grant is narrower than both, and ends when
+that grant ends. `revoke` ends the token it is sent with. Changing or
+disabling an account ends all of its sessions and grants. Each grant is
+recorded in the accounts' history with what it allows. A grant's token says it
+is one, and the site refuses such tokens, so a grant cannot be used over HTTP
+with its account's full rights; the socket also refuses a grant whose limits
+are gone. `PUDDING_DB_TOKEN_FILE` can hold a grant, so the command line's
+remote commits can be limited the same way.

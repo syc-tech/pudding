@@ -116,6 +116,42 @@ def datalog_checks(request, change, token, visitor, program, aliases):
     edges([], "data")
 
 
+def grant_checks(request, sql, token, visitor):
+    """A grant is a token that can do only part of what its account can, and no more."""
+    def commit(auth, scope, value):
+        base = request(op="read", token=token)["commit"]["id"]
+        return request(op="commit", token=auth, transaction=dict(
+            base=base, message="grant", changes=[dict(scope=scope, add=[value], remove=[])]))
+
+    people = len(sql("select * from Person")["rows"])
+    assert people == 3
+    ops = ["query", "commit", "grant", "revoke"]
+    data = request(op="grant", token=token, read=["data"], write=["data"], ops=ops, seconds=600)["token"]
+    assert "id" in commit(data, "data", 900)
+    assert commit(data, "public", 901)["error"] == "forbidden"
+    assert commit(data, "elsewhere", 901)["error"] == "forbidden"
+    assert len(sql("select * from Person", auth=data)["rows"]) == people
+    assert request(op="pointer", token=data, scope="public", name="home")["error"] == "forbidden"
+    assert request(op="read", token=data)["error"] == "forbidden"
+    # A grant made from a grant is narrower still: it cannot add the public scope back.
+    narrow = request(op="grant", token=data, read=["data", "public"], ops=["query"])["token"]
+    assert len(sql("select * from Person", auth=narrow)["rows"]) == people
+    assert commit(narrow, "data", 902)["error"] == "forbidden"
+    # The public scope is not in its reads, though the account may read it.
+    assert "id" in commit(token, "public", {"Person.mk": dict(id=9, age=9, name="P")})
+    assert len(sql("select * from Person")["rows"]) == people + 1
+    assert len(sql("select * from Person", auth=narrow)["rows"]) == people
+    # A reader's grant cannot add to what the reader may do.
+    reader = request(op="grant", token=visitor, read=["data"], write=["data"])["token"]
+    assert sql("select * from Person", auth=reader)["rows"] == []
+    assert commit(reader, "data", 903)["error"] == "forbidden"
+    # Revoking a grant ends it, and the grants made from it.
+    assert request(op="revoke", token=data)["revoked"]
+    assert sql("select * from Person", auth=data)["error"] == "unauthorized"
+    assert sql("select * from Person", auth=narrow)["error"] == "unauthorized"
+    return reader
+
+
 def check_site(site):
     password = secrets.token_urlsafe(24)
 
@@ -224,6 +260,7 @@ def check_site(site):
         assert sorted(result["rows"]) == [[a, b] for a in range(1, 4) for b in range(1, 4)], result
         assert result["steps"] > 0
         datalog_checks(request, change, token, visitor, program, aliases)
+        reader_grant = grant_checks(request, sql, token, visitor)
         head = request(op="read", token=token)["commit"]["id"]
         server.terminate()
         server.wait(timeout=10)
@@ -235,9 +272,14 @@ def check_site(site):
         (site / "index.md.tpl").write_text("# Socket site\n")
         env = dict(os.environ, PUDDING_DB_PORT=str(port), PUDDING_DB_TOKEN_FILE=str(site / "token"))
         cli("import", env=env)
-        assert request(op="public", token=visitor)["values"][0]["Pudding.Page.mk"]["title"] == "Socket site"
+        pages = [v["Pudding.Page.mk"] for v in request(op="public", token=visitor)["values"] if "Pudding.Page.mk" in v]
+        assert [p["title"] for p in pages] == ["Socket site"]
+        assert request(op="public", token=reader_grant)["error"] == "forbidden"
+        assert sql("select * from Person", auth=reader_grant)["rows"] == []
         cli("user", "disable", "visitor")
         assert request(op="public", token=visitor)["error"] == "unauthorized"
+        # Changing an account ends its grants too.
+        assert sql("select * from Person", auth=reader_grant)["error"] == "unauthorized"
     finally:
         server.terminate()
         server.wait(timeout=10)

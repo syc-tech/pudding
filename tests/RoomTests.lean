@@ -155,6 +155,24 @@ def accountTests (root : System.FilePath) (adaId boToken : String) : IO Unit := 
     let json ← (String.fromUTF8? (← Leancrypto.Codec.Base64Url.decodeString part)).bind (Lean.Json.parse · |>.toOption)
     (json.getObjValAs? String "jti").toOption).getD ""
   check (!jti.isEmpty && !contains jti && contains (Auth.sessionKey jti)) "a session is kept only as its ID's hash"
+  -- A grant: the site refuses it, the database socket takes it with its limits, and it is not renewed.
+  let some bo ← Auth.authenticate root boToken | throw (IO.userError "Bo is signed in")
+  let some grant ← Auth.grant root bo { read := some #["data"], ops := some #["query"] } 600
+    | throw (IO.userError "a grant")
+  check (← Auth.authenticate root grant).isNone "the site refuses a grant"
+  let some limited ← Auth.authenticate root grant (database := true) | throw (IO.userError "the socket takes it")
+  check (limited.limits.read == some #["data"] && limited.limits.write.isNone) "with its limits"
+  check (← Auth.refresh root limited).isNone "a grant is not renewed"
+  check ((← Auth.authenticate root boToken (database := true)).any (·.limits == {})) "a session has no limits"
+  let log ← PuddingDB.Log.Log.open (Auth.accountsPath root)
+  check (((← PuddingDB.Repo.head? log).map (·.message)).any (·.startsWith "bo made a grant for 600 seconds that reads data"))
+    "the grant is recorded"
+  -- A grant whose parent has ended ends too, session and all, so it cannot pass for a plain session.
+  let session := fun (key : String) => ({ id := key, user := "u", expires := 1 } : Auth.Session)
+  let sessions := #[session "plain", session "child", session "grandchild"]
+  let grants : Array Auth.Grant := #[⟨"child", {}, "gone"⟩, ⟨"grandchild", {}, "child"⟩]
+  let old : Auth.State := { sessions, grants }
+  check (old.prune.sessions.map (·.id) == #["plain"] && old.prune.grants.isEmpty) "grants end with their parent"
   -- Accounts kept in accounts.json, as before, are moved by `pudding migrate`.
   IO.FS.withTempDir fun old => do
     let dir := old / ".pudding" / "auth"

@@ -117,13 +117,23 @@ private def changeLocked (root : System.FilePath) (login : String) (change : Cha
 def changeUser (root : System.FilePath) (login : String) (change : Change) (author := "local:user") : IO Unit :=
   withSiteWriter root (changeLocked root login change author)
 
-private def policy : Jose.Policy :=
-  { algs := #[.hs256], issuer := "pudding-host", audience := #["pudding-api"], typ := some "at+jwt" }
-
 private def key (root : System.FilePath) : IO ByteArray := do
   let k ← IO.FS.readBinFile (dir root / "signing.key")
   unless k.size == 32 do throw (IO.userError "Invalid JWT signing key")
   return k
+
+/-- Tokens for the site say `pudding-api`. Grants say `pudding-db`, so the site refuses them: a grant's
+limits are kept only at the database socket. -/
+private def policy (database : Bool) : Jose.Policy :=
+  if database then { algs := #[.hs256], issuer := "pudding-host", typ := some "at+jwt", audience := #["pudding-api", "pudding-db"] }
+  else { algs := #[.hs256], issuer := "pudding-host", typ := some "at+jwt", audience := #["pudding-api"] }
+
+private def sign (root : System.FilePath) (audience user sid : String) (now expires : Int) : IO String := do
+  let payload := Lean.Json.mkObj [("iss", "pudding-host"), ("aud", audience),
+    ("sub", toJson user), ("jti", toJson sid), ("iat", toJson now), ("exp", toJson expires)]
+  let .ok token := Jose.Pure.token .hs256 (.oct (← key root))
+      "{\"alg\":\"HS256\",\"typ\":\"at+jwt\"}" payload.compress | throw (IO.userError "JWT signing failed")
+  return token
 
 inductive LoginResult where
   | denied | throttled
@@ -150,10 +160,7 @@ def login (root : System.FilePath) (name password : String) : IO LoginResult := 
     let some a := account | return .denied
     let sid := encodeString (← randomBytes 24)
     let expires := now + 600
-    let payload := Lean.Json.mkObj [("iss", "pudding-host"), ("aud", "pudding-api"),
-      ("sub", toJson a.user.id), ("jti", toJson sid), ("iat", toJson now), ("exp", toJson expires)]
-    let .ok token := Jose.Pure.token .hs256 (.oct (← key root))
-        "{\"alg\":\"HS256\",\"typ\":\"at+jwt\"}" payload.compress | throw (IO.userError "JWT signing failed")
+    let token ← sign root "pudding-api" a.user.id sid now expires
     let sessions := s.sessions.filter (·.expires > now)
     save root { s with failures, sessions := sessions.push ⟨sessionKey sid, a.user.id, expires⟩ } a.user.login
       s!"{a.user.login} signed in"
@@ -163,12 +170,16 @@ structure Principal where
   private mk ::
   user : User
   private session : String
+  /-- What is left of the account's rights, if the token is a grant. -/
+  limits : Limits := {}
 
-def authenticate (root : System.FilePath) (token : String) : IO (Option Principal) := do
+/-- The account and session of a token. Grants are accepted only with `database`, for the database
+socket, which keeps their limits. -/
+def authenticate (root : System.FilePath) (token : String) (database := false) : IO (Option Principal) := do
   if token.isEmpty || token.utf8ByteSize > 4096 || !(← (accountsPath root).pathExists) then return none
   let keys := Jose.Pure.keySet (.ofKeys #[⟨.oct (← key root), none, some .hs256⟩])
   let now ← Std.Time.Timestamp.now
-  let .ok claims := Jose.Pure.jwt policy keys token now | return none
+  let .ok claims := Jose.Pure.jwt (policy database) keys token now | return none
   let s ← load root
   return do
     let sub ← claims.subject
@@ -176,7 +187,10 @@ def authenticate (root : System.FilePath) (token : String) : IO (Option Principa
     let session ← s.sessions.find? (fun v => v.id == sessionKey sid && v.user == sub)
     guard (session.expires > now.toSecondsSinceUnixEpoch.toInt)
     let account ← s.accounts.find? (fun a => a.user.id == sub && a.user.enabled)
-    return ⟨account.user, sid⟩
+    -- A grant's token says so, and must have its limits; any other token must not.
+    let grant := s.grants.find? (·.id == sessionKey sid)
+    guard (claims.audience.any (·.contains "pudding-db") == grant.isSome)
+    return ⟨account.user, sid, (grant.map (·.limits)).getD {}⟩
 
 def logout (root : System.FilePath) (p : Principal) : IO Unit := withSiteWriter root do
   let s ← load root
@@ -246,16 +260,44 @@ def refresh (root : System.FilePath) (p : Principal) : IO (Option String) := wit
   let now := (← Std.Time.Timestamp.now).toSecondsSinceUnixEpoch.toInt
   unless s.sessions.any (fun v => v.id == sessionKey p.session && v.expires > now) do return none
   unless s.accounts.any (fun a => a.user.id == p.user.id && a.user.enabled) do return none
+  -- A grant lasts as long as it was made for; only a session is renewed.
+  if s.grants.any (·.id == sessionKey p.session) then return none
   let sid := encodeString (← randomBytes 24)
   let expires := now + 600
-  let payload := Lean.Json.mkObj [("iss", "pudding-host"), ("aud", "pudding-api"),
-    ("sub", toJson p.user.id), ("jti", toJson sid), ("iat", toJson now), ("exp", toJson expires)]
-  let .ok token := Jose.Pure.token .hs256 (.oct (← key root))
-      "{\"alg\":\"HS256\",\"typ\":\"at+jwt\"}" payload.compress | throw (IO.userError "JWT signing failed")
+  let token ← sign root "pudding-api" p.user.id sid now expires
   let sessions := s.sessions.filter (fun v => v.expires > now && v.id != sessionKey p.session)
   save root { s with sessions := sessions.push ⟨sessionKey sid, p.user.id, expires⟩ } p.user.login
     s!"{p.user.login} stayed signed in"
   return some token
+
+/-- The longest a grant may last: thirty days. -/
+def longestGrant : Nat := 30 * 24 * 3600
+
+private def describe (limit : Option (Array String)) : String :=
+  match limit with
+  | none => "all"
+  | some xs => if xs.isEmpty then "none" else ", ".intercalate xs.toList
+
+/-- A token for the database socket that can do only what `limits` leaves, and no more than the token it
+was asked for with: a program can be given exactly what it needs. It lasts `seconds`, at most
+`longestGrant`, unless the account changes or the grant is revoked. -/
+def grant (root : System.FilePath) (p : Principal) (limits : Limits) (seconds : Nat) : IO (Option String) :=
+  withSiteWriter root do
+    let s ← load root
+    let now := (← Std.Time.Timestamp.now).toSecondsSinceUnixEpoch.toInt
+    unless s.sessions.any (fun v => v.id == sessionKey p.session && v.expires > now) do return none
+    unless s.accounts.any (fun a => a.user.id == p.user.id && a.user.enabled) do return none
+    let limits := p.limits.narrow limits
+    -- A grant made from a grant ends with it.
+    let parent := if s.grants.any (·.id == sessionKey p.session) then sessionKey p.session else ""
+    let sid := encodeString (← randomBytes 24)
+    let expires := now + (min seconds longestGrant : Nat)
+    let token ← sign root "pudding-db" p.user.id sid now expires
+    let sessions := s.sessions.filter (·.expires > now)
+    save root { s with sessions := sessions.push ⟨sessionKey sid, p.user.id, expires⟩,
+                       grants := s.grants.push ⟨sessionKey sid, limits, parent⟩ } p.user.login
+      s!"{p.user.login} made a grant for {min seconds longestGrant} seconds that reads {describe limits.read}, writes {describe limits.write} and asks for {describe limits.ops}"
+    return some token
 
 inductive Administration where
   | list
