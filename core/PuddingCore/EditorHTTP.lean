@@ -124,7 +124,7 @@ def notebookApi (root : System.FilePath) (req : Request Body.Stream) (notebook a
         pure ({ room with nextSite := room.nextSite + 1 }, room.nextSite)
       (← openRooms).atomically (modify fun st => { st with owners := st.owners.insert (notebook, site) p.user.id })
       -- People may have left the notebook's group since it was last open.
-      withRoom root notebook fun room => do pure (← Room.dropLeavers root room, ())
+      withRoom root notebook fun room => Auth.reading root fun _ c => pure (Room.dropLeavers c room, ())
       fetchInBackground root notebook
       -- Pages may have been taken down elsewhere, such as from the account page.
       let live := (← Room.publicPages root).map (·.path)
@@ -156,7 +156,11 @@ def notebookApi (root : System.FilePath) (req : Request Body.Stream) (notebook a
       let owner ← (← openRooms).atomically do return (← get).owners.get? (notebook, s.site.toNat)
       unless owner == some p.user.id do return some (← Response.forbidden.text "Not your site")
       let now ← nowMs
-      withRoom root notebook fun room => pure (Room.submit room now s (p.user.id, p.user.login), ())
+      let allowed ← withRoom root notebook fun room => Auth.reading root fun _ c =>
+        match c.write? p.user.id room.notebook with
+        | some permission => pure (Room.submit room now s permission, true)
+        | none => pure (room, false)
+      unless allowed do return some (← Response.forbidden.text "Editor access required")
       (← roomsChanged).notify
       fetchInBackground root notebook
       return some (← (Response.withStatus .noContent).text "")
@@ -174,7 +178,10 @@ def notebookApi (root : System.FilePath) (req : Request Body.Stream) (notebook a
         | "decline" => pure .decline
         | "unpublish" => pure (Room.ShareAction.unpublish (field "page"))
         | _ => return some (← Response.badRequest.text "Expected propose, approve, decline or unpublish")
-      let problem ← withRoom root notebook fun room => Room.share root room (p.user.id, p.user.login) action
+      let problem ← withRoom root notebook fun room => Auth.reading root fun _ c =>
+        match c.write? p.user.id room.notebook with
+        | some permission => Room.share root room permission action
+        | none => pure (room, some "Editor access required")
       (← roomsChanged).notify
       match problem with
       | some e => return some (← (Response.withStatus .conflict).text e)

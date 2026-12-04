@@ -31,11 +31,11 @@ def Pudding.runCLI (args : List String) (registry : Plugins.Registry names) : IO
   | ["ui"] => renderResponse root (← (← IO.getStdin).readToEnd)
   | ["ui", path] => renderResponse root (← IO.FS.readFile path)
   | ["import"] =>
-    Pudding.importSite root
+    Pudding.importSite root (Pudding.Auth.Owner.commandLine "local:import")
     IO.println "Committed Markdown import"
   | "files" :: "sync" :: rest =>
     let dir := match rest with | [d] => System.FilePath.mk d | _ => root
-    let r ← Pudding.Files.sync root dir "local:files"
+    let r ← Pudding.Files.sync root dir (Pudding.Auth.Owner.commandLine "local:files")
     if let some id := r.committed then IO.println s!"Committed {id}"
     for p in r.written do IO.println s!"wrote {p}"
     for p in r.removed do IO.println s!"removed {p}"

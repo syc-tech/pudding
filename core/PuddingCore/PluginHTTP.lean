@@ -27,14 +27,14 @@ def pluginEndpoints (root : System.FilePath) (registry : Plugins.Registry names)
       return some (← Response.forbidden.text "Use the local site to submit this action.")
     let some text ← readTextBody req.body 16384 | return some (← Response.badRequest.text "Invalid submission")
     let .ok args := Lean.Json.parse text | return some (← Response.badRequest.text "Expected JSON.")
-    let result ← withAccountLock root false do
+    let result ← Auth.reading root fun _ c => do
       let some p ← requestPrincipal root req | return Except.error (Status.unauthorized, "Sign in required")
-      unless p.canEdit do return Except.error (Status.forbidden, "Editor access required")
+      let some permission := c.edit? p.user.id | return Except.error (Status.forbidden, "Editor access required")
       let w ← checkout root
       match plugin.apply args (← w.context root) with
       | .error e => return Except.error (Status.badRequest, e)
       | .ok (out, db) =>
-        match ← w.publish root db p.user.id s!"Plugin action: {name}" with
+        match ← w.publish root db (.editor permission) s!"Plugin action: {name}" with
         | .ok _ => return Except.ok out
         | .error e => return Except.error (Status.conflict, e)
     match result with

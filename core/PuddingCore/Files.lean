@@ -3,6 +3,7 @@ import PuddingCore.YamlFormat
 import PuddingCore.LeanFormat
 import PuddingCore.LatexFormat
 import PuddingDB.History
+import PuddingCore.Auth
 
 /-! Files kept in the database, like a Git repository with a working copy. Each file is a pointer in the
 `files` scope, named by its path. The pointer's target is the file's parsed tree, which queries see, and
@@ -117,7 +118,8 @@ structure Report where
   deriving Repr
 
 /-- Commit what changed on disk since the last sync, then write what changed in the database. -/
-def sync (root dir : System.FilePath) (author : String) (message := "Sync files") : IO Report := do
+def sync (root dir : System.FilePath) (owner : Auth.Owner) (message := "Sync files") : IO Report := do
+  let author := owner.name
   let baseId ← synced root
   let head ← Version.current root
   let some base ← head.find? baseId | throw (IO.userError s!"the last synced version {baseId} is missing")

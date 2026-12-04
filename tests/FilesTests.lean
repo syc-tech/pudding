@@ -54,7 +54,7 @@ partial def kinds : Value → Array String
 def leanFiles (root site : System.FilePath) : IO Unit := do
   let source := "/-- The answer. -/\ndef answer := 42\n\n-- Checked by `rfl`.\ntheorem answer_eq : answer = 42 := rfl\n"
   IO.FS.writeFile (site / "Answer.lean") source
-  discard <| Files.sync root site "me"
+  discard <| Files.sync root site (Auth.Owner.commandLine "me")
   let head ← Version.current root
   let some t ← head.pointer? Files.scope "Answer.lean" | throw (IO.userError "not stored")
   check ((kinds t.value).contains "Lean.Parser.Command.theorem") s!"stored as a syntax tree: {(kinds t.value).take 5}"
@@ -63,7 +63,7 @@ def leanFiles (root site : System.FilePath) : IO Unit := do
   let move : Move := ⟨Files.scope, "Answer.lean", some { t with value := renamed }⟩
   let tx : Transaction := { base := head.id, message := "Rename", changes := #[], moves := some #[move] }
   let .ok _ ← publish root "app" tx | throw (IO.userError "refused")
-  let r ← Files.sync root site "me"
+  let r ← Files.sync root site (Auth.Owner.commandLine "me")
   check (r.written == #["Answer.lean"]) s!"written: {repr r}"
   check ((← IO.FS.readFile (site / "Answer.lean")) ==
     "/-- The answer. -/\ndef result := 42\n\n-- Checked by `rfl`.\ntheorem answer_eq : result = 42 := rfl\n")
@@ -75,7 +75,7 @@ def serverTranslates (root site : System.FilePath) : IO Unit := do
   let .success _ token ← Pudding.Auth.login root "boss" "correct horse battery" | throw (IO.userError "login")
   let call := fun (fields : List (String × Lean.Json)) => Service.handle root (Lean.Json.mkObj (("token", Lean.toJson token) :: fields))
   IO.FS.writeFile (site / "todo.md") "# Week\n\n* [ ] buy  milk\n* [x] call _Ada_\n\nNotes.\n"
-  discard <| Files.sync root site "me"
+  discard <| Files.sync root site (Auth.Owner.commandLine "me")
   let head ← Version.current root
   let ruleMove : Move := ⟨Translate.scope, "markdown-todo", some { value := encode todoRule }⟩
   let tx : Transaction := { base := head.id, message := "Add a rule", changes := #[], moves := some #[ruleMove] }
@@ -102,7 +102,7 @@ def serverTranslates (root site : System.FilePath) : IO Unit := do
   let reply ← call [("op", "put"), ("base", Lean.toJson head.id), ("origin", origin), ("value", Lean.toJson done)]
   check (reply.getObjValAs? String "id").isOk s!"put: {reply.compress}"
   -- The file on disk changes in one line.
-  discard <| Files.sync root site "me"
+  discard <| Files.sync root site (Auth.Owner.commandLine "me")
   check ((← IO.FS.readFile (site / "todo.md")) == "# Week\n\n* [x] buy oat milk\n* [x] call _Ada_\n\nNotes.\n")
     "the write reaches the file"
   -- A value of another shape is refused.
@@ -122,7 +122,7 @@ def main : IO Unit := IO.FS.withTempDir fun root => do
   IO.FS.writeBinFile (site / "image.bin") (ByteArray.mk #[0xff, 0xfe, 0x00])
 
   -- The first sync stores every text file.
-  let r ← Files.sync root site "me"
+  let r ← Files.sync root site (Auth.Owner.commandLine "me")
   check (r.committed.isSome && r.written.isEmpty && r.skipped == #["image.bin"]) s!"first sync: {repr r}"
   let head ← Version.current root
   let stored ← Files.pointersOf head
@@ -133,12 +133,12 @@ def main : IO Unit := IO.FS.withTempDir fun root => do
     "a Markdown file is stored as its blocks"
 
   -- Nothing changed, so nothing is committed.
-  let r ← Files.sync root site "me"
+  let r ← Files.sync root site (Auth.Owner.commandLine "me")
   check (r.committed.isNone && r.written.isEmpty) "a second sync changes nothing"
 
   -- An application changes a file in the database; the file on disk changes in one line.
   markDone root "todo.md"
-  let r ← Files.sync root site "me"
+  let r ← Files.sync root site (Auth.Owner.commandLine "me")
   check (r.written == #["todo.md"]) s!"the changed file is written: {repr r}"
   check ((← IO.FS.readFile (site / "todo.md")) ==
     "# Week\n\n* [x] buy  milk\n* [ ] call _Ada_\n\nNotes   stay   as they are.\n") "the layout is kept"
@@ -146,7 +146,7 @@ def main : IO Unit := IO.FS.withTempDir fun root => do
   -- Edits on disk and in the database to different files merge.
   IO.FS.writeFile (site / "guides" / "start.md") "Start *here*, then go on.\n"
   replaceText root "notes.txt" "changed in the app\n"
-  let r ← Files.sync root site "me"
+  let r ← Files.sync root site (Auth.Owner.commandLine "me")
   check (r.committed.isSome && r.written == #["notes.txt"]) s!"edits in both places merge: {repr r}"
   check ((← IO.FS.readFile (site / "notes.txt")) == "changed in the app\n") "the app's edit reaches the disk"
   check (((← Files.pointersOf (← Version.current root)).get? "guides/start.md").map (·.value) ==
@@ -156,31 +156,31 @@ def main : IO Unit := IO.FS.withTempDir fun root => do
   IO.FS.writeFile (site / "notes.txt") "changed on disk\n"
   replaceText root "notes.txt" "changed in the app again\n"
   let before ← Version.current root
-  let r ← Files.sync root site "me"
+  let r ← Files.sync root site (Auth.Owner.commandLine "me")
   check (r.conflicts == #["notes.txt"] && r.committed.isNone) s!"conflict: {repr r}"
   check ((← IO.FS.readFile (site / "notes.txt")) == "changed on disk\n") "the disk copy is kept"
   check ((← Version.current root).id == before.id) "the database copy is kept"
   -- Resolve it by taking the database's text, then sync again.
   IO.FS.writeFile (site / "notes.txt") "changed in the app again\n"
-  let r ← Files.sync root site "me"
+  let r ← Files.sync root site (Auth.Owner.commandLine "me")
   check r.conflicts.isEmpty "resolved"
 
   -- Deleting on disk removes the pointer; deleting in the database removes the file.
   IO.FS.removeFile (site / "guides" / "start.md")
-  discard <| Files.sync root site "me"
+  discard <| Files.sync root site (Auth.Owner.commandLine "me")
   check (!(← Files.pointersOf (← Version.current root)).contains "guides/start.md") "deleted on disk"
   let head ← Version.current root
   let tx : Transaction := { base := head.id, message := "Remove", changes := #[], moves := some #[(⟨Files.scope, "notes.txt", none⟩ : Move)] }
   let .ok _ ← publish root "app" tx
     | throw (IO.userError "refused")
-  let r ← Files.sync root site "me"
+  let r ← Files.sync root site (Auth.Owner.commandLine "me")
   check (r.removed == #["notes.txt"] && !(← (site / "notes.txt").pathExists)) "deleted in the database"
 
   -- A fresh working copy from the database has the same bytes.
   let copy := root / "copy"
   IO.FS.createDirAll copy
   IO.FS.writeFile (root / ".pudding" / "files-synced") (emptyId ++ "\n")
-  discard <| Files.sync root copy "me"
+  discard <| Files.sync root copy (Auth.Owner.commandLine "me")
   check ((← IO.FS.readFile (copy / "todo.md")) == (← IO.FS.readFile (site / "todo.md"))) "checkout is exact"
   serverTranslates root site
   leanFiles root site

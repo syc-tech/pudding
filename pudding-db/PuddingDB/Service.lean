@@ -56,20 +56,20 @@ def handle (root : System.FilePath) (args : Lean.Json) : IO Lean.Json := do
     let .ok base := args.getObjValAs? String "base" | return err "invalid_request"
     let .ok origin := args.getObjValAs? Translate.Origin "origin" | return err "invalid_request"
     let .ok value := args.getObjValAs? Value "value" | return err "invalid_request"
-    return ← Pudding.withAccountLock root false do
+    return ← Pudding.Auth.reading root fun _ c => do
       let some current ← Pudding.Auth.authenticate root token | return err "unauthorized"
-      unless current.user.role == .admin do return err "forbidden"
-      match ← Translate.put root current.user.id base origin value with
+      let some admin := c.admin? current.user.id | return err "forbidden"
+      match ← Translate.put root admin.user base origin value with
       | .ok id => return Lean.Json.mkObj [("id", toJson id)]
       | .error e => return err "rejected" (toJson e)
   if op == "commit" then
     unless actor.user.role == .admin do return err "forbidden"
     let .ok tx := args.getObjValAs? Transaction "transaction" | return err "invalid_transaction"
-    -- Account changes and the authorization-to-commit decision are serialized.
-    return ← Pudding.withAccountLock root false do
+    -- Account changes wait until the commit is made, so the permission holds when it is.
+    return ← Pudding.Auth.reading root fun _ c => do
       let some current ← Pudding.Auth.authenticate root token | return err "unauthorized"
-      unless current.user.role == .admin do return err "forbidden"
-      match ← publish root current.user.id tx with
+      let some admin := c.admin? current.user.id | return err "forbidden"
+      match ← publish root admin.user tx with
       | .ok id => return Lean.Json.mkObj [("id", toJson id)]
       | .error .unknownBase => return err "unknown_base"
       | .error (.invalid msg) => return err "invalid_transaction" (toJson msg)

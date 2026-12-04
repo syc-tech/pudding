@@ -9,6 +9,7 @@ import PuddingCore.Outline
 import PuddingCore.Text
 import PuddingCore.Templates
 import PuddingCore.Site
+import PuddingCore.Accounts
 
 namespace Pudding
 
@@ -85,8 +86,8 @@ def checkout (root : System.FilePath) : IO Workspace := do
 
 /-- Commit an edited snapshot. Its pages become pointer moves (`Site.moves_exact`). Pages that an older
 version kept as members of the public scope become pointers too. -/
-def Workspace.publish (w : Workspace) (root : System.FilePath) (next : PuddingDB.Store)
-    (author message : String) : IO (Except String String) := do
+def Workspace.publish {σ : Type} {c : Auth.Current σ} (w : Workspace) (root : System.FilePath)
+    (next : PuddingDB.Store) (author : Auth.Writer c) (message : String) : IO (Except String String) := do
   let found := (next.roots PuddingDB.publicScope).filterMap fun v =>
     ((PuddingDB.decode v : Except String Page).toOption).map (v, ·)
   let members := found.foldl (fun db (v, _) => db.eraseValue PuddingDB.publicScope v) next
@@ -95,7 +96,7 @@ def Workspace.publish (w : Workspace) (root : System.FilePath) (next : PuddingDB
     | .error e => return .error e
   let tx := { base := w.base, strict := some true, changes := PuddingDB.History.diff w.members members, moves := some moves, message }
   if let some c := w.client then return ← c.commit tx
-  return (← PuddingDB.History.publish root author tx).mapError (fun e => s!"Commit refused: {repr e}")
+  return (← PuddingDB.History.publish root author.name tx).mapError (fun e => s!"Commit refused: {repr e}")
 
 private def importSnapshot (root : System.FilePath) (old : PuddingDB.Store) : IO PuddingDB.Store := do
   let fresh ← importDocs root
@@ -114,10 +115,10 @@ private def importSnapshot (root : System.FilePath) (old : PuddingDB.Store) : IO
     merged ← IO.ofExcept (merged.insert page PuddingDB.publicScope)
   IO.ofExcept (merged.insert (ImportIndex.mk (pages.map (·.path))) importScope)
 
-def importSite (root : System.FilePath) : IO Unit := do
+def importSite (root : System.FilePath) (owner : Auth.Owner) : IO Unit := Auth.reading root fun _ c => do
   let w ← checkout root
   let next ← importSnapshot root w.stored
-  discard <| IO.ofExcept (← w.publish root next "local:import" "Import Markdown")
+  discard <| IO.ofExcept (← w.publish root next (Auth.Writer.owner (c := c) owner) "Import Markdown")
 
 def Workspace.context (w : Workspace) (root : System.FilePath) : IO PuddingDB.Store :=
   if w.initialized then pure w.stored else importSnapshot root w.stored

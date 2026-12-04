@@ -599,3 +599,33 @@ one lane, and a 256-bit verifier. A separate owner-readable signing key is
 generated when the first account is provisioned. Passwords, verifiers, and
 sessions are excluded from the content snapshot, Markdown export and plugin
 context. Public reads still work on a fresh site before account provisioning.
+
+### Permissions
+
+Every change that someone makes through the site takes a permission, and a
+permission is a proof about the accounts as they are at that moment.
+`Auth.reading` takes the shared accounts lock, which every change to accounts
+waits for, and hands its action the accounts as a `Current σ`. A permission
+holds a user and the proof that those accounts allow them:
+
+| Permission | Allows | Needed by |
+| --- | --- | --- |
+| `Publish c space` | putting pages in a namespace and taking them down | `Room.publishPage`, `unpublishPage`, `moveAddress` |
+| `Write c notebook` | editing a notebook and sharing it | `Room.submit`, `Room.share` |
+| `Edit c` | changing the site's data as an editor | `Workspace.publish`, through a plugin's action |
+| `Admin c` | committing anything | the socket service's `commit` and `put` |
+
+`σ` names one reading. A permission mentions it in its type, and `reading`
+returns only values whose type was fixed before `σ` existed, so a permission
+cannot be kept and used after the lock is released, when someone may have
+been removed from a group. Hiding `σ` in a pair would need a value in
+`Type 1`, which `IO` cannot return. The accounts in a `Current σ` cannot be
+made up or read except through its functions. The command line acts as the
+site's `Owner`, since whoever runs it can change the files anyway.
+
+`lake exe capabilityTests` checks this. Building it checks that a permission
+cannot leave its reading, and that accounts and permissions cannot be made up.
+Running it checks that the database is committed to directly only in the few
+places listed there, each of which takes a permission or an `Owner`, or saves
+edits that permissions allowed, and that only the command line makes an
+`Owner`.

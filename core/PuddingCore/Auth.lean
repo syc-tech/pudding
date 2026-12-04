@@ -1,4 +1,4 @@
-import PuddingCore.HostState
+import PuddingCore.Accounts
 import Lean
 import Jose.Jwt
 import Libcrypto.Evp.Kdf
@@ -7,86 +7,6 @@ import Libcrypto.ConstantTime
 namespace Pudding.Auth
 open Lean
 open Leancrypto.Codec.Base64Url
-
-inductive Role where
-  | reader | editor | admin
-  deriving BEq, ToJson, FromJson
-
-structure User where
-  id : String
-  login : String
-  role : Role
-  enabled : Bool := true
-  deriving ToJson, FromJson
-
-private structure Verifier where
-  salt : String
-  digest : String
-  deriving ToJson, FromJson
-
-private structure Account where
-  user : User
-  argon2idV1 : Verifier
-  deriving ToJson, FromJson
-
-private structure Session where
-  id : String
-  user : String
-  expires : Int
-  deriving ToJson, FromJson
-
-/-- A group of users with its own namespace for published pages. Owners manage the members. -/
-structure Group where
-  name : String
-  owners : Array String
-  members : Array String
-  deriving ToJson, FromJson, Inhabited
-
-private structure State where
-  accounts : Array Account := #[]
-  groups : Array Group := #[]
-  sessions : Array Session := #[]
-  failures : Array Int := #[]
-  registrations : Array Int := #[]
-  deriving ToJson, FromJson
-
-private def dir (root : System.FilePath) := root / ".pudding" / "auth"
-private def statePath (root : System.FilePath) := dir root / "accounts.json"
-
-private def load (root : System.FilePath) : IO State := do
-  let path := statePath root
-  unless ← path.pathExists do return {}
-  let text ← IO.FS.readFile path
-  let .ok (.obj fields) := Lean.Json.parse text | throw (IO.userError "Invalid host account store")
-  -- Account files written before self-registration have no enrollment window.
-  let fields := if fields.contains "registrations" then fields else fields.insert "registrations" (.arr #[])
-  -- Account files written before groups have none.
-  let fields := if fields.contains "groups" then fields else fields.insert "groups" (.arr #[])
-  let .ok state := fromJson? (Lean.Json.obj fields) | throw (IO.userError "Invalid host account store")
-  return state
-
-private def randomBytes (count : Nat) : IO ByteArray := do
-  let source ← IO.FS.Handle.mk "/dev/urandom" .read
-  let bytes ← source.read count.toUSize
-  unless bytes.size == count do throw (IO.userError "Insufficient OS randomness")
-  return bytes
-
-/-- Callers hold the exclusive site lock, so an existing staging file was left by a crash. -/
-private def saveFile (path : System.FilePath) (bytes : ByteArray) : IO Unit := do
-  let temp := path.addExtension "writing"
-  if ← temp.pathExists then IO.FS.removeFile temp
-  let h ← IO.FS.Handle.mk temp .writeNew
-  try
-    IO.Prim.setAccessRights temp 0o600
-    h.write bytes
-    h.flush
-    IO.FS.rename temp path
-  catch e =>
-    IO.FS.removeFile temp
-    throw e
-
-private def save (root : System.FilePath) (s : State) :=
-  saveFile (statePath root) (toJson s).compress.toUTF8
 
 private def derive (password : String) (salt : ByteArray) : IO ByteArray := do
   let kdf ← Libcrypto.Evp.Kdf.fetch "ARGON2ID"
@@ -293,30 +213,11 @@ def changeGroup (root : System.FilePath) (p : Principal) (name : String) (change
     save root { s with groups := s.groups.set! i g }
     return .ok g
 
-/-- The namespaces a user may publish into: their own, their groups', and the global one for administrators,
-which is the empty name. -/
-def namespaces (root : System.FilePath) (user : User) : IO (Array String) := do
-  let s ← load root
-  let mine := #[user.login] ++ (s.groups.filter (·.members.contains user.id)).map (·.name)
-  return if user.role == .admin then mine.push "" else mine
+def namespaces (root : System.FilePath) (user : User) : IO (Array String) := return (← load root).namespaces user
 
-def canPublish (root : System.FilePath) (userId space : String) : IO Bool := do
-  let s ← load root
-  let some a := s.accounts.find? (·.user.id == userId) | return false
-  unless a.user.enabled do return false
-  return (← namespaces root a.user).contains space
-
-/-- Whether a user may open a notebook. A notebook named `SPACE/NAME` belongs to a user's or group's
-namespace, and only that user, the group's members and administrators may open it. Any other notebook is
-the whole site's. -/
-def canOpen (root : System.FilePath) (userId notebook : String) : IO Bool := do
-  let s ← load root
-  let some a := s.accounts.find? (·.user.id == userId) | return false
-  unless a.user.enabled do return false
-  match notebook.splitOn "/" with
-  | [_] => return true
-  | [space, _] => return a.user.role == .admin || (← namespaces root a.user).contains space
-  | _ => return false
+/-- For showing or hiding a notebook. Changing one needs a ``Write` permission. -/
+def canOpen (root : System.FilePath) (userId notebook : String) : IO Bool :=
+  return (← load root).mayOpen userId notebook
 
 /-- Exchange a valid token for a new one that lasts another ten minutes. The old one stops working, so a
 client that keeps refreshing stays signed in without its password. -/

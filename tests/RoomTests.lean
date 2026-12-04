@@ -48,6 +48,18 @@ def Client.receive (c : Client) (events : Array Wire.Event) : IO Client := do
         | _ => pure ()
   return c
 
+/-- Edit a notebook as a user, with the permission the accounts give them now. -/
+def submitAs (root : System.FilePath) (room : Room.Room) (now : Nat) (s : Wire.Submit) (user : String) : IO Room.Room :=
+  Auth.reading root fun _ c => do
+    let some permission := c.write? user room.notebook | throw (IO.userError s!"{user} may not edit {room.notebook}")
+    return Room.submit room now s permission
+
+def shareAs (root : System.FilePath) (room : Room.Room) (user : String) (action : Room.ShareAction) :
+    IO (Room.Room × Option String) :=
+  Auth.reading root fun _ c => do
+    let some permission := c.write? user room.notebook | return (room, some "may not edit")
+    Room.share root room permission action
+
 /-- Whether a fenced code block, at any depth, has the marker. -/
 partial def inFence (marker : String) : MD4Lean.Block → Bool
   | .code _ _ (some _) xs => (String.join xs.toList).contains marker
@@ -117,6 +129,9 @@ def main : IO Unit := IO.FS.withTempDir fun root => do
   let node ← IO.Process.output { cmd := "node", args := #["tests/text_check.mjs", (root / "text-cases.json").toString] }
   check (node.exitCode == 0) s!"the browser's text code disagrees with Lean: {node.stderr}{node.stdout}"
   IO.print node.stdout
+  -- Ada and Bo edit through browsers A and B.
+  let ada ← Auth.addUser root "ada" .editor "a long enough password"
+  let bo ← Auth.addUser root "bo" .editor "a long enough password"
   let mut room ← Room.load root "ideas"
   check room.rows.isEmpty "a new notebook is empty"
   let mut a : Client := { site := 1 }
@@ -126,7 +141,7 @@ def main : IO Unit := IO.FS.withTempDir fun root => do
   a := a.type "intro" 0 "Claim: [[proof]]"
   let (a1, s) := a.flush; a := a1
   let start := room.events.size
-  room := Room.submit room 0 s
+  room ← submitAs root room 0 s ada.id
   b ← b.receive (room.events.extract start room.events.size)
   check (b.text "intro" == "Claim: [[proof]]") "B sees A's row"
   -- Both type in the same row at once, then see each other's edits.
@@ -136,8 +151,8 @@ def main : IO Unit := IO.FS.withTempDir fun root => do
   let (a2, sa) := a.flush; a := a2
   let (b2, sb) := b.flush; b := b2
   let start := room.events.size
-  room := Room.submit room 10 sa
-  room := Room.submit room 20 sb
+  room ← submitAs root room 10 sa ada.id
+  room ← submitAs root room 20 sb bo.id
   let new := room.events.extract start room.events.size
   a ← a.receive new
   b ← b.receive new
@@ -150,12 +165,12 @@ def main : IO Unit := IO.FS.withTempDir fun root => do
   let bad : Wire.Submit := { site := 1, seq := 9, changes := #[
     { kind := some (.text { row := "proof", edits := Wire.ofEdits (Text.typeAt [] 1 0 "lost") }) },
     { kind := some (.move { id := "intro", parent := "proof", rank := #[1] }) }] }
-  room := Room.submit room 30 bad
+  room ← submitAs root room 30 bad ada.id
   check (match room.events.back?.bind (·.kind) with | some (.problem p) => p.seq == 9 | _ => false) "a cycle is refused"
   check ((room.rows.get? "proof").get!.text == "") "and nothing of it is applied"
   -- The composed notebook puts the child where its name is.
-  room := Room.submit room 40 { site := 1, seq := 10, changes := #[
-    { kind := some (.text { row := "proof", edits := Wire.ofEdits (Text.typeAt [] 1 0 "Easy.") }) }] }
+  room ← submitAs root room 40 { site := 1, seq := 10, changes := #[
+    { kind := some (.text { row := "proof", edits := Wire.ofEdits (Text.typeAt [] 1 0 "Easy.") }) }] } ada.id
   check (Room.compose room "intro" == #[.paragraph #[.text "First laim: ", .text "Easy.", .text " by induction"]])
     s!"composed: {Lean.toJson (Room.compose room "intro")}"
   -- Saving waits for a pause, then commits every changed row at once.
@@ -168,82 +183,84 @@ def main : IO Unit := IO.FS.withTempDir fun root => do
   check ((again.rows.get? "intro").map (·.text) == some live) "reloaded text"
   check ((again.rows.get? "proof").map (·.name) == some (some "proof")) "reloaded place"
   -- Sharing publicly needs every member. Ada and Bo edit, so both must agree.
-  let ada ← Auth.addUser root "ada" .editor "a long enough password"
-  let bo ← Auth.addUser root "bo" .editor "a long enough password"
-  let adaU := (ada.id, "ada")
-  let boU := (bo.id, "bo")
-  room := Room.submit room 45 { site := 1, seq := 20, changes := #[{ kind := some (.text { row := "proof", edits := Wire.ofEdits (Text.typeAt (room.rows.get! "proof").edits.toList 1 0 "Very ") }) }] } adaU
-  room := Room.submit room 46 { site := 2, seq := 21, changes := #[{ kind := some (.text { row := "intro", edits := Wire.ofEdits (Text.typeAt (room.rows.get! "intro").edits.toList 2 0 "# ") }) }] } boU
+  room ← submitAs root room 45 { site := 1, seq := 20, changes := #[{ kind := some (.text { row := "proof", edits := Wire.ofEdits (Text.typeAt (room.rows.get! "proof").edits.toList 1 0 "Very ") }) }] } ada.id
+  room ← submitAs root room 46 { site := 2, seq := 21, changes := #[{ kind := some (.text { row := "intro", edits := Wire.ofEdits (Text.typeAt (room.rows.get! "intro").edits.toList 2 0 "# ") }) }] } bo.id
   check (room.members.map (·.2) == #["ada", "bo"]) "the people who edited are members"
   -- Where a page may go: your own namespace, your groups', and the global one only for administrators.
-  let (_, problem) ← Room.share root room adaU (.propose "bo" "x" "")
+  let (_, problem) ← shareAs root room ada.id (.propose "bo" "x" "")
   check problem.isSome "not in someone else's namespace"
-  let (_, problem) ← Room.share root room adaU (.propose "" "about" "")
+  let (_, problem) ← shareAs root room ada.id (.propose "" "about" "")
   check problem.isSome "the global namespace is for administrators"
-  let (r1, problem) ← Room.share root room adaU (.propose "ada" "euler" "")
+  let (r1, problem) ← shareAs root room ada.id (.propose "ada" "euler" "")
   room := r1
   check (problem.isNone && room.proposal.isSome) s!"proposed: {problem}"
   -- An edit before everyone agrees clears the approvals.
-  room := Room.submit room 47 { site := 1, seq := 22, changes := #[{ kind := some (.text { row := "proof", edits := Wire.ofEdits (Text.typeAt (room.rows.get! "proof").edits.toList 1 0 "!") }) }] } adaU
+  room ← submitAs root room 47 { site := 1, seq := 22, changes := #[{ kind := some (.text { row := "proof", edits := Wire.ofEdits (Text.typeAt (room.rows.get! "proof").edits.toList 1 0 "!") }) }] } ada.id
   check ((room.proposal.map (·.approvals)) == some #[]) "an edit clears approvals"
-  let (r2, _) ← Room.share root room boU .approve
+  let (r2, _) ← shareAs root room bo.id .approve
   room := r2
   check (room.proposal.isSome) "one approval is not enough"
   check (← Room.publicPages root).isEmpty "nothing is public yet"
-  let (r3, _) ← Room.share root room adaU .approve
+  let (r3, _) ← shareAs root room ada.id .approve
   room := r3
   check room.proposal.isNone "everyone agreed"
   check (((← Room.publicPages root).map (·.path)) == #["ada/euler.html"]) "published at /ada/euler"
   -- Two people who started from the same version both publish at one address. The second is refused,
-  -- rather than leaving two pages at /ada/race.
+  -- rather than leaving two pages at /ada/race. Ada does both, from two browsers.
   let start ← History.Version.current root
   let first : Page := ⟨"ada/race.html", "First", #[]⟩
   let second : Page := ⟨"ada/race.html", "Second", #[]⟩
-  check ((← Room.moveAddress root ada.id start first.path "Publish" (some (Site.target first))).isOk) "the first publish"
-  let late ← Room.moveAddress root bo.id start second.path "Publish" (some (Site.target second))
+  let asAda := fun (act : (σ : Type) → (c : Auth.Current σ) → Auth.Publish c (Room.spaceOf first.path) → IO (Except String String)) =>
+    Auth.reading root fun σ c => do
+      let some permission := c.publish? ada.id (Room.spaceOf first.path) | throw (IO.userError "Ada may publish at /ada")
+      act σ c permission
+  check ((← asAda fun _ _ p => Room.moveAddress root start first.path p "Publish" (some (Site.target first))).isOk) "the first publish"
+  let late ← asAda fun _ _ p => Room.moveAddress root start first.path p "Publish" (some (Site.target second))
   check (match late with | .error e => e.startsWith "Someone else changed /ada/race" | .ok _ => false) s!"the second is refused: {late.toOption}"
   check (((← Room.publicPages root).filter (·.path == first.path)).map (·.title) == #["First"]) "one page at /ada/race"
   -- Publishing the same page again, or from the current version, is fine.
-  check ((← Room.moveAddress root bo.id start first.path "Publish" (some (Site.target first))).isOk) "the same page again"
-  check ((← Room.publishPage root bo.id second).isOk) "a later publish replaces it"
+  check ((← asAda fun _ _ p => Room.moveAddress root start first.path p "Publish" (some (Site.target first))).isOk) "the same page again"
+  check ((← asAda fun _ _ p => Room.publishPage (page := second) root p).isOk) "a later publish replaces it"
   check (((← Room.publicPages root).filter (·.path == first.path)).map (·.title) == #["Second"]) "replaced"
   -- Taking it down at the same moment as someone else replaces it is refused too.
   let start ← History.Version.current root
-  check ((← Room.publishPage root ada.id first).isOk) "replaced again"
-  check ((← Room.moveAddress root bo.id start first.path "Unpublish" none) matches .error _) "a stale take-down is refused"
-  check ((← Room.unpublishPage root bo.id first.path).isOk) "a current take-down"
+  check ((← asAda fun _ _ p => Room.publishPage root first p).isOk) "replaced again"
+  check ((← asAda fun _ _ p => Room.moveAddress root start first.path p "Unpublish" none) matches .error _) "a stale take-down is refused"
+  check ((← asAda fun _ _ p => Room.unpublishPage root first.path p).isOk) "a current take-down"
   check (!((← Room.publicPages root).any (·.path == first.path))) "taken down"
+  -- Bo has no permission to publish at /ada at all.
+  check (← Auth.reading root fun _ c => pure (c.publish? bo.id "ada").isNone) "Bo cannot publish at /ada"
   -- A group's members can publish into its namespace; others cannot.
   let .success _ boToken ← Auth.login root "bo" "a long enough password" | throw (IO.userError "login")
   let some boP ← Auth.authenticate root boToken | throw (IO.userError "auth")
   check ((← Auth.createGroup root boP "club").isOk) "a group is created"
   check ((← Auth.createGroup root boP "ada").isOk == false) "groups and users share names"
-  let (_, problem) ← Room.share root room adaU (.propose "club" "notes" "")
+  let (_, problem) ← shareAs root room ada.id (.propose "club" "notes" "")
   check problem.isSome "Ada is not in the club yet"
   check ((← Auth.changeGroup root boP "club" (.add "ada")).isOk) "Bo adds Ada"
-  let (r4, problem) ← Room.share root room adaU (.propose "club" "notes" "intro")
+  let (r4, problem) ← shareAs root room ada.id (.propose "club" "notes" "intro")
   check problem.isNone s!"Ada can now publish to /club: {problem}"
   -- An administrator can publish to the site's own addresses, but not over a user's or group's namespace.
   let admin ← Auth.addUser root "root-admin" .admin "a long enough password"
-  let (_, problem) ← Room.share root room (admin.id, "root-admin") (.propose "" "ada" "")
+  let (_, problem) ← shareAs root room admin.id (.propose "" "ada" "")
   check problem.isSome "a global page cannot take a user's name"
-  let (_, problem) ← Room.share root room (admin.id, "root-admin") (.propose "" "about" "")
+  let (_, problem) ← shareAs root room admin.id (.propose "" "about" "")
   check problem.isNone s!"an administrator publishes /about: {problem}"
   check (room.published == #["ada/euler.html"]) "the notebook remembers what it published"
   -- The site's front page is the global page `index`, for administrators only.
-  let (_, problem) ← Room.share root room (admin.id, "root-admin") (.propose "" "index" "")
+  let (_, problem) ← shareAs root room admin.id (.propose "" "index" "")
   check problem.isNone s!"an administrator can propose the front page: {problem}"
-  let (_, problem) ← Room.share root room adaU (.propose "" "index" "")
+  let (_, problem) ← shareAs root room ada.id (.propose "" "index" "")
   check problem.isSome "only administrators set the front page"
   -- A decline ends a proposal.
-  let (r5, _) ← Room.share root r4 boU .decline
+  let (r5, _) ← shareAs root r4 bo.id .decline
   room := r5
   check room.proposal.isNone "declined"
   -- Taking a page down needs no agreement: Bo edited the notebook, so Bo can take /ada/euler down.
   let stranger ← Auth.addUser root "cy" .editor "a long enough password"
-  let (_, problem) ← Room.share root room (stranger.id, "cy") (.unpublish "ada/euler")
+  let (_, problem) ← shareAs root room stranger.id (.unpublish "ada/euler")
   check problem.isSome "someone who neither edited it nor owns /ada cannot take it down"
-  let (r6, problem) ← Room.share root room boU (.unpublish "ada/euler")
+  let (r6, problem) ← shareAs root room bo.id (.unpublish "ada/euler")
   room := r6
   check (problem.isNone && room.published.isEmpty) s!"Bo took it down: {problem}"
   let gone ← Room.publicPages root
@@ -255,13 +272,13 @@ def main : IO Unit := IO.FS.withTempDir fun root => do
   check (← Auth.canOpen root stranger.id "ideas") "everyone opens the site's notebooks"
   check (← Auth.canOpen root admin.id "club/plans") "administrators open every notebook"
   let mut club ← Room.load root "club/plans"
-  club := Room.submit club 60 { site := 1, seq := 1, changes := #[{ kind := some (.add { id := "a", parent := "", rank := #[1] }) }] } adaU
-  club := Room.submit club 61 { site := 2, seq := 1, changes := #[{ kind := some (.text { row := "a", edits := Wire.ofEdits (Text.typeAt [] 2 0 "Plans") }) }] } boU
-  let (c1, problem) ← Room.share root club boU (.propose "club" "plans" "")
+  club ← submitAs root club 60 { site := 1, seq := 1, changes := #[{ kind := some (.add { id := "a", parent := "", rank := #[1] }) }] } ada.id
+  club ← submitAs root club 61 { site := 2, seq := 1, changes := #[{ kind := some (.text { row := "a", edits := Wire.ofEdits (Text.typeAt [] 2 0 "Plans") }) }] } bo.id
+  let (c1, problem) ← shareAs root club bo.id (.propose "club" "plans" "")
   club := c1
   check (problem.isNone && club.proposal.isSome) s!"Bo proposes: {problem}"
   check ((← Auth.changeGroup root boP "club" (.remove "ada")).isOk) "Ada leaves the club"
-  let (c2, problem) ← Room.share root club boU .approve
+  let (c2, problem) ← shareAs root club bo.id .approve
   club := c2
   check problem.isNone s!"approve: {problem}"
   check (club.members.map (·.2) == #["bo"] && club.proposal.isNone) "Ada no longer blocks the share, so it is published"
@@ -283,20 +300,20 @@ def main : IO Unit := IO.FS.withTempDir fun root => do
     | _ => false
   check ok s!"the post's blocks: {repr (src.blocks.map PuddingDB.encode)}"
   let mut post ← Room.load root "post"
-  post := Room.submit post 70 { site := 1, seq := 1, changes := #[{ kind := some (.add { id := "p", parent := "", rank := #[1] }) }] } adaU
-  post := Room.submit post 71 { site := 1, seq := 2, changes := #[{ kind := some (.text { row := "p", edits := Wire.ofEdits (Text.typeAt [] 1 0 "```include\nhttps://example.org/hi.md\n```\n") }) }] } adaU
+  post ← submitAs root post 70 { site := 1, seq := 1, changes := #[{ kind := some (.add { id := "p", parent := "", rank := #[1] }) }] } ada.id
+  post ← submitAs root post 71 { site := 1, seq := 2, changes := #[{ kind := some (.text { row := "p", edits := Wire.ofEdits (Text.typeAt [] 1 0 "```include\nhttps://example.org/hi.md\n```\n") }) }] } ada.id
   check (post.missing == #["https://example.org/hi.md"]) s!"the include is waiting to be fetched: {post.missing}"
-  let (p1, _) ← Room.share root post adaU (.propose "ada" "hi" "")
+  let (p1, _) ← shareAs root post ada.id (.propose "ada" "hi" "")
   check (p1.proposal.isSome && (← Room.publicPages root).all (·.path != "ada/hi.html")) "not shared before the file is fetched"
   post := Room.fetched post "https://example.org/hi.md" (.ok { src with url := "https://example.org/hi.md" })
   check (post.missing.isEmpty && (Room.compose post "p").size == 2) "composing puts the copy in place"
-  let (p2, problem) ← Room.share root post adaU (.propose "ada" "hi" "")
+  let (p2, problem) ← shareAs root post ada.id (.propose "ada" "hi" "")
   post := p2
   check (problem.isNone && (← Room.publicPages root).any (fun pg => pg.path == "ada/hi.html" && pg.title == "Hi")) s!"shared with the post's title: {problem}"
   post ← Room.save post "editor"
   check ((← Room.load root "post").sources.contains "https://example.org/hi.md") "the copy is saved with the notebook"
   -- Removing a row removes the rows below it.
-  room := Room.submit room 50 { site := 1, seq := 11, changes := #[{ kind := some (.remove "intro") }] }
+  room ← submitAs root room 50 { site := 1, seq := 11, changes := #[{ kind := some (.remove "intro") }] } ada.id
   check room.rows.isEmpty "removed with its children"
   room ← Room.save room "editor"
   check (← Room.load root "ideas").rows.isEmpty "removed in the database too"

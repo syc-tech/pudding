@@ -133,6 +133,10 @@ lean_exe roomTests where
   root := `RoomTests
   srcDir := "tests"
 
+lean_exe capabilityTests where
+  root := `CapabilityTests
+  srcDir := "tests"
+
 lean_exe pudding where
   root := `PuddingMain
   srcDir := "core"

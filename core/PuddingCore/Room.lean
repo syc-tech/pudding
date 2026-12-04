@@ -175,19 +175,6 @@ private def refused (path : String) : Rejection → String
   | .conflict .. => s!"Someone else changed /{(path.dropEnd 5).toString} at the same moment. Look at it again, then try again."
   | e => s!"{repr e}"
 
-/-- Move the pointer at one address, starting from the version `head`. Only that address changes. If
-someone else has changed it since `head`, this is refused rather than merged (`Repo.merge_one_move`). -/
-def moveAddress (root : System.FilePath) (author : String) (head : Version) (path what : String)
-    (target : Option Target) : IO (Except String String) := do
-  if (← head.pointer? publicScope path) == target then return .ok head.id
-  let tx : Transaction := { base := head.id, «message» := what, changes := #[], moves := some #[⟨publicScope, path, target⟩] }
-  return (← publish root author tx).mapError (refused path)
-
-/-- Put a page on the site, replacing any page at the same address. No other page changes. -/
-def publishPage (root : System.FilePath) (author : String) (page : Page) : IO (Except String String) := do
-  if let .error e := page.checkedPath then return .error e
-  moveAddress root author (← Version.current root) page.path s!"Publish {page.path}" (some (Site.target page))
-
 /-- The namespace of a page's address: the part before the first `/`, or "" for the global one. -/
 def spaceOf (path : String) : String :=
   match path.splitOn "/" with
@@ -195,13 +182,32 @@ def spaceOf (path : String) : String :=
   | space :: _ => space
   | [] => ""
 
+private def move (root : System.FilePath) (author : String) (head : Version) (path what : String)
+    (target : Option Target) : IO (Except String String) := do
+  if (← head.pointer? publicScope path) == target then return .ok head.id
+  let tx : Transaction := { base := head.id, «message» := what, changes := #[], moves := some #[⟨publicScope, path, target⟩] }
+  return (← publish root author tx).mapError (refused path)
+
+/-- Move the pointer at one address, starting from the version `head`. Only that address changes. If
+someone else has changed it since `head`, this is refused rather than merged (`Repo.merge_one_move`). -/
+def moveAddress {σ : Type} {c : Auth.Current σ} (root : System.FilePath) (head : Version) (path : String)
+    (permission : Auth.Publish c (spaceOf path)) (what : String) (target : Option Target) : IO (Except String String) :=
+  move root permission.user head path what target
+
+/-- Put a page on the site, replacing any page at the same address. No other page changes. -/
+def publishPage {σ : Type} {c : Auth.Current σ} (root : System.FilePath) (page : Page)
+    (permission : Auth.Publish c (spaceOf page.path)) : IO (Except String String) := do
+  if let .error e := page.checkedPath then return .error e
+  moveAddress root (← Version.current root) page.path permission s!"Publish {page.path}" (some (Site.target page))
+
 /-- Every page on the site. -/
 def publicPages (root : System.FilePath) : IO (Array Page) := do
   Site.pages (← Version.current root)
 
 /-- Take a page off the site. -/
-def unpublishPage (root : System.FilePath) (author path : String) : IO (Except String String) := do
-  moveAddress root author (← Version.current root) path s!"Unpublish {path}" none
+def unpublishPage {σ : Type} {c : Auth.Current σ} (root : System.FilePath) (path : String)
+    (permission : Auth.Publish c (spaceOf path)) : IO (Except String String) := do
+  moveAddress root (← Version.current root) path permission s!"Unpublish {path}" none
 
 /-- After an edit: approvals were for the old content, so they no longer count. -/
 def contentChanged (room : Room) : Room :=
@@ -288,7 +294,9 @@ def applyChange (rows : Std.HashMap String LiveRow) (c : Wire.Change) :
   | none => throw "a change has no kind"
 
 /-- Apply a browser's changes, all or none. Returns the room, and whether anything changed. -/
-def submit (room : Room) (now : Nat) (s : Wire.Submit) (author : String × String := ("", "")) : Room := Id.run do
+def submit {σ : Type} {c : Auth.Current σ} (room : Room) (now : Nat) (s : Wire.Submit)
+    (permission : Auth.Write c room.notebook) : Room := Id.run do
+  let author := (permission.user, c.loginOf permission.user)
   let mut room := room
   if let some p := s.presence then
     room := { room with events := room.events.push { kind := some (.presence { p with site := s.site }) } }
@@ -323,7 +331,7 @@ def submit (room : Room) (now : Nat) (s : Wire.Submit) (author : String × Strin
     let firstChange := if room.dirty.isEmpty then now else room.firstChange
     let next := { room with rows, events, dirty, lastChange := now, firstChange }
     -- Whoever edits is a member, and must agree to any sharing.
-    let next := if author.1.isEmpty || next.members.any (·.1 == author.1) then next
+    let next := if next.members.any (·.1 == author.1) then next
       else
         let joined := { next with members := next.members.push author, metaDirty := true }
         { joined with events := joined.events.push (sharingEvent joined) }
@@ -364,37 +372,40 @@ inductive ShareAction where
 
 /-- Whether a page name is allowed in a namespace. In the global namespace a page's name is the first part
 of its address, so it must not be a user's or group's name, or a path of the site itself. -/
-def checkPage (root : System.FilePath) (space page : String) : IO (Option String) := do
+def checkPage {σ : Type} (c : Auth.Current σ) (space page : String) : Option String := Id.run do
   -- The global page `index` is the site's front page, at `/`.
   if space.isEmpty && page == "index" then return none
   unless Auth.validName page || (!page.isEmpty && !space.isEmpty && page.all fun c => c.isAlphanum || c == '-' || c == '_') do
     return some "Use a page name of lowercase letters, digits, hyphens and underscores."
-  if space.isEmpty then
-    let taken := (← Auth.users root).any (·.login == page) || (← Auth.groups root).any (·.name == page)
-    if taken || Auth.reservedNames.contains page then return some s!"/{page} is a user's or group's namespace."
+  if space.isEmpty && (c.taken page || Auth.reservedNames.contains page) then
+    return some s!"/{page} is a user's or group's namespace."
   return none
 
 /-- Forget members who can no longer open the notebook, such as someone who left its group, so sharing does
 not wait for them. If they come back and edit, they take part again. -/
-def dropLeavers (root : System.FilePath) (room : Room) : IO Room := do
+def dropLeavers {σ : Type} (c : Auth.Current σ) (room : Room) : Room := Id.run do
   let mut kept := #[]
   for m in room.members do
-    if ← Auth.canOpen root m.1 room.notebook then kept := kept.push m
+    if c.mayOpen m.1 room.notebook then kept := kept.push m
   if kept.size == room.members.size then return room
   let p := room.proposal.map fun p => { p with approvals := p.approvals.filter fun a => kept.any (·.1 == a) }
   let room := { room with members := kept, proposal := p, metaDirty := true }
   return { room with events := room.events.push (sharingEvent room) }
 
-/-- Act on sharing as a user. When every member has approved the same content, the page is published. -/
-def share (root : System.FilePath) (room : Room) (user : String × String) (action : ShareAction) : IO (Room × Option String) := do
-  let mut room ← dropLeavers root room
+/-- Act on sharing as someone who may edit the notebook. When every member has approved the same content,
+the page is published, with the proposer's permission to publish there. Run it inside `Auth.reading`, so
+that nobody's permissions change while it decides. -/
+def share {σ : Type} {c : Auth.Current σ} (root : System.FilePath) (room : Room)
+    (permission : Auth.Write c room.notebook) (action : ShareAction) : IO (Room × Option String) := do
+  let user := (permission.user, c.loginOf permission.user)
+  let mut room := dropLeavers c room
   match action, room.proposal with
   | .propose .., some _ => return (room, some "A proposal to share is already open.")
   | .propose space page row, none =>
-    unless ← Auth.canPublish root user.1 space do
+    unless c.mayPublish user.1 space do
       return (room, some (if space.isEmpty then "Only administrators can publish to the global namespace."
         else s!"You cannot publish to /{space}."))
-    if let some problem ← checkPage root space page then return (room, some problem)
+    if let some problem := checkPage c space page then return (room, some problem)
     unless row.isEmpty || room.rows.contains row do return (room, some "That row is gone.")
     -- Someone who proposes takes part, even before editing.
     unless room.members.any (·.1 == user.1) do room := { room with members := room.members.push user }
@@ -411,10 +422,16 @@ def share (root : System.FilePath) (room : Room) (user : String × String) (acti
     room := { room with events := room.events.push (sharingEvent room s!"{user.2} approved.") }
   | .unpublish path, _ =>
     let path := if path.endsWith ".html" then path else path ++ ".html"
+    -- Someone who edited the notebook may take down what it published; anyone else needs to be able to
+    -- publish there.
     let member := room.members.any (·.1 == user.1) && room.published.contains path
-    unless member || (← Auth.canPublish root user.1 (spaceOf path)) do
-      return (room, some "Only people who have edited this notebook, or who can publish there, can take it down.")
-    match ← unpublishPage root user.1 path with
+    let result ← match c.publish? user.1 (spaceOf path) with
+      | some p => unpublishPage root path p
+      | none =>
+        unless member do
+          return (room, some "Only people who have edited this notebook, or who can publish there, can take it down.")
+        move root user.1 (← Version.current root) path s!"Unpublish {path}" none
+    match result with
     | .error e => return (room, some e)
     | .ok _ =>
       room := { room with published := room.published.erase path, metaDirty := true }
@@ -428,13 +445,13 @@ def share (root : System.FilePath) (room : Room) (user : String × String) (acti
   -- Everyone agrees: share it, if the proposer may still publish there.
   if let some p := room.proposal then
     if room.members.all (fun (id, _) => p.approvals.contains id) then
-      unless ← Auth.canPublish root p.proposer p.space do
-        return (room, some "The proposer can no longer publish there.")
       let page := proposed room p
+      let some permission := c.publish? p.proposer (spaceOf page.path)
+        | return (room, some "The proposer can no longer publish there.")
       -- A page is only shared with its included files in it, as everyone saw them.
       if let some url := page.blocks.findSome? (fun | .include u => some u | _ => none) then
         return (room, some s!"{url} has not been fetched yet: {(room.failed.get? url).getD "try again in a moment."}")
-      match ← publishPage root user.1 page with
+      match ← publishPage root page permission with
       | .ok _ =>
         let published := if room.published.contains page.path then room.published else room.published.push page.path
         room := { room with proposal := none, published, metaDirty := true }

@@ -216,9 +216,11 @@ def accountEndpoint (root : System.FilePath) : Endpoint := fun parts req => do
     let some text ← readTextBody req.body 4096 | return some (← Response.badRequest.text "Invalid request")
     let form := (RequestTarget.parse? ("/?" ++ text)).map (·.query)
     let page := ((form.bind (·.get "path")).getD "").trimAscii.toString
-    let (kind, text) ← if !(← Auth.canPublish root actor.user.id (Room.spaceOf page)) then
-        pure ("error", s!"You cannot take down /{(page.dropEnd 5).toString}.")
-      else match ← Room.unpublishPage root actor.user.id page with
+    let (kind, text) ← Auth.reading root fun _ c => do
+      match c.publish? actor.user.id (Room.spaceOf page) with
+      | none => pure ("error", s!"You cannot take down /{(page.dropEnd 5).toString}.")
+      | some permission =>
+        match ← Room.unpublishPage root page permission with
         | .ok _ => pure ("ok", s!"Took /{(page.dropEnd 5).toString} off the site.")
         | .error e => pure ("error", e)
     return some (← ((noCache (Response.withStatus .seeOther)).header! "Location" s!"/account?{kind}={encodeNext text}").text "")

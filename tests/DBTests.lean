@@ -38,6 +38,12 @@ private structure Mismatched where
 private instance : Encode Mismatched := ⟨fun x => .str x.text⟩
 private instance : Decode Mismatched := ⟨fun | .str s => .ok ⟨s⟩ | _ => .error "expected a string"⟩
 
+/-- Commit an edited snapshot as the site's owner, as the command line does. -/
+def publishAsOwner (w : Pudding.Workspace) (dir : System.FilePath) (next : PuddingDB.Store) (message : String) :
+    IO (Except String String) :=
+  Pudding.Auth.reading dir fun _ c =>
+    w.publish dir next (Pudding.Auth.Writer.owner (c := c) (Pudding.Auth.Owner.commandLine "test")) message
+
 /-- Structure and encoding agree here, but decoding changes the value. -/
 private structure Lossy where
   text : String
@@ -342,7 +348,7 @@ def main : IO Unit := IO.FS.withTempDir fun dir => do
   IO.FS.createDirAll assets
   let bytes := ByteArray.mk #[0, 127, 255]
   IO.FS.writeBinFile (assets / "sample.bin") bytes
-  Pudding.importSite dir
+  Pudding.importSite dir (Pudding.Auth.Owner.commandLine "local:import")
   check ((← Pudding.buildSite dir) == 2) "first site build"
   let html ← IO.FS.readFile (dir / "dist" / "index.html")
   check (html.contains "<title>Example: A &amp; B</title>") "quoted YAML and escaped title"
@@ -350,14 +356,14 @@ def main : IO Unit := IO.FS.withTempDir fun dir => do
   check ((← IO.FS.readBinFile (dir / "dist" / "assets" / "sample.bin")) == bytes) "binary asset copy"
   IO.FS.writeFile tpl "# {{ site.missing }}"
   let failed ← try
-    Pudding.importSite dir
+    Pudding.importSite dir (Pudding.Auth.Owner.commandLine "local:import")
     pure false
   catch _ => pure true
   check failed "undefined template variable"
   check ((← IO.FS.readFile (dir / "dist" / "index.html")) == html) "preserve last successful build"
   IO.FS.removeFile tpl
   IO.FS.removeFile (assets / "sample.bin")
-  Pudding.importSite dir
+  Pudding.importSite dir (Pudding.Auth.Owner.commandLine "local:import")
   check ((← Pudding.buildSite dir) == 1) "rebuild after removal"
   check (!(← (dir / "dist" / "index.html").pathExists)) "prune deleted page"
   check (!(← (dir / "dist" / "assets" / "sample.bin").pathExists)) "prune deleted asset"
@@ -366,7 +372,7 @@ def main : IO Unit := IO.FS.withTempDir fun dir => do
   check ((← IO.ofExcept (snapshot.query Pudding.Page publicScope)) == #[{ pages[0]! with title := "Example: A & B" }]) "rebuilt site snapshot"
   let native : Pudding.Page := ⟨"native.html", "From Lean", #[.heading 1 #[.text "From Lean"],
     .paragraph #[.text "A & B ", .code "a`b"], .code "lean" "#check Nat\n"]⟩
-  discard <| IO.ofExcept (← w.publish dir (← IO.ofExcept (do (← snapshot.insert native publicScope).insert item)) "test" "Add native page")
+  discard <| IO.ofExcept (← publishAsOwner w dir (← IO.ofExcept (do (← snapshot.insert native publicScope).insert item)) "Add native page")
   IO.FS.removeFile (dir / "guides" / "start.md")
   IO.FS.removeFile (dir / "site.yml")
   check ((← Pudding.buildSite dir) == 2) "render saved pages without sources"
@@ -401,7 +407,7 @@ def main : IO Unit := IO.FS.withTempDir fun dir => do
   let imported ← Pudding.importDocs exportDir
   let exportedPages ← IO.ofExcept (imported.query Pudding.Page publicScope)
   check (exportedPages.any (fun p => Pudding.toHtml p == nativeHtml)) "export and reimport native page"
-  Pudding.importSite dir
+  Pudding.importSite dir (Pudding.Auth.Owner.commandLine "local:import")
   let refreshed := (← Pudding.checkout dir).stored
   check ((← IO.ofExcept (refreshed.query First)) == #[item]) "preserve unrelated roots on import"
   check ((← IO.ofExcept (refreshed.query Pudding.Page publicScope)) == #[native]) "preserve native pages on import"
@@ -411,14 +417,14 @@ def main : IO Unit := IO.FS.withTempDir fun dir => do
   check ((← Pudding.Site.pages (← History.Version.current dir)).map (·.path) == #["native.html"]) "pages are pointers"
   let twin : Pudding.Page := { native with title := "Twin" }
   let twice ← IO.ofExcept (w.stored.insert twin publicScope)
-  check ((← w.publish dir twice "test" "Two at one address") matches .error _) "two pages at one address"
+  check ((← publishAsOwner w dir twice "Two at one address") matches .error _) "two pages at one address"
   let old : Pudding.Page := ⟨"old.html", "Old", #[]⟩
   let head ← History.Version.current dir
   check ((← History.publish dir "test"
     { base := head.id, message := "An older page", changes := #[⟨publicScope, #[encode old], #[]⟩] }) matches .ok _) "an older page"
   let w ← Pudding.checkout dir
   check ((← IO.ofExcept (w.stored.query Pudding.Page publicScope)).size == 2) "an older page is seen"
-  discard <| IO.ofExcept (← w.publish dir w.stored "test" "Unchanged")
+  discard <| IO.ofExcept (← publishAsOwner w dir w.stored "Unchanged")
   let head ← History.Version.current dir
   check (((← Pudding.Site.pages head).map (·.path)).qsort (· < ·) == #["native.html", "old.html"]) "it became a pointer"
   check (!((← head.state).roots publicScope).contains (encode old)) "and is no longer a member"
