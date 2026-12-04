@@ -268,7 +268,9 @@ def check_site(site):
         port = int(server.stdout.readline().strip().rsplit(":", 1)[1])
         assert request(op="read", token=token)["commit"]["id"] == head
         assert request(op="read", token=token, commit=base)["commit"]["changes"] == []
-        (site / "token").write_text(token)
+        # The command line's remote commits can use a grant that does only what an import needs.
+        importer = request(op="grant", token=token, ops=["read", "pointers", "commit"])["token"]
+        (site / "token").write_text(importer)
         (site / "index.md.tpl").write_text("# Socket site\n")
         env = dict(os.environ, PUDDING_DB_PORT=str(port), PUDDING_DB_TOKEN_FILE=str(site / "token"))
         cli("import", env=env)
