@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
-const { Text, between } = require("../core/editor/text.js");
+const { Text, between, openFence } = require("../core/editor/text.js");
 
 const cases = JSON.parse(readFileSync(process.argv[2], "utf8"));
 let n = 0;
@@ -22,4 +22,7 @@ for (const r of cases.ranks) {
   const got = between(r.lo, r.hi);
   if (JSON.stringify(got) !== JSON.stringify(r.rank)) { console.error(`rank differs: ${JSON.stringify(r)} got ${got}`); process.exit(1); }
 }
-console.log(`text.js agrees with Lean on ${n} edit histories and ${cases.ranks.length} positions`);
+let wrong = cases.fences.filter(f => openFence(f.text) !== f.open);
+for (const f of wrong.slice(0, 5)) console.error(`open fence differs (MD4C says ${f.open}): ${JSON.stringify(f.text)}`);
+if (wrong.length) { console.error(`${wrong.length} of ${cases.fences.length} rows differ`); process.exit(1); }
+console.log(`text.js agrees with Lean on ${n} edit histories, ${cases.ranks.length} positions and ${cases.fences.length} rows with code fences`);

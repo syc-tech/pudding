@@ -3,7 +3,7 @@
 // row's text is merged character by character, the same way the server merges it.
 "use strict";
 
-const { Text, between, compareRanks } = window.PuddingText;
+const { Text, between, compareRanks, openFence } = window.PuddingText;
 const notebook = document.body.dataset.notebook;
 // The server, if this page is served from somewhere else. Pages on other origins cannot use the sign-in
 // cookie, so they keep a bearer token from `POST /api/auth/token` in sessionStorage instead.
@@ -491,7 +491,8 @@ function keys(e, id, area) {
     const text = rows.get(target).text.toString();
     const first = text.indexOf("\n") < 0 ? text.length : text.indexOf("\n");
     edit(target, Math.min(column(area), first));
-  } else if (e.key === "Enter" && !e.shiftKey && area.selectionStart === area.value.length) {
+  } else if (e.key === "Enter" && !e.shiftKey && area.selectionStart === area.value.length && !openFence(area.value)) {
+    // Enter at the end makes a new row, except inside a code block that is still open.
     e.preventDefault();
     // In the title, a new row goes first below it.
     if (id === zoom) addRow(zoom, null); else addRow(r.place.parent, id);

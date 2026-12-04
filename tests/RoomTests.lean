@@ -1,4 +1,5 @@
 import PuddingCore.Room
+import PuddingCore.Markdown
 open Pudding PuddingDB PuddingDB.History
 
 private def check (ok : Bool) (what : String) : IO Unit :=
@@ -47,6 +48,13 @@ def Client.receive (c : Client) (events : Array Wire.Event) : IO Client := do
         | _ => pure ()
   return c
 
+/-- Whether a fenced code block, at any depth, has the marker. -/
+partial def inFence (marker : String) : MD4Lean.Block → Bool
+  | .code _ _ (some _) xs => (String.join xs.toList).contains marker
+  | .blockquote xs => xs.any (inFence marker)
+  | .ul _ _ items | .ol _ _ _ items => items.any fun li => li.contents.any (inFence marker)
+  | _ => false
+
 /-- Random edit histories, with the text Lean computes, for `tests/text_check.mjs` to replay in the
 browser's version. Also positions among siblings. -/
 def textCases (path : System.FilePath) : IO Unit := do
@@ -82,7 +90,27 @@ def textCases (path : System.FilePath) : IO Unit := do
     let r := Rank.between lo hi
     ranks := ranks.push (Lean.Json.mkObj [("lo", Lean.toJson lo), ("hi", Lean.toJson hi), ("rank", Lean.toJson r)])
     order := order.insertIdx! i r
-  IO.FS.writeFile path (Lean.Json.mkObj [("texts", Lean.Json.arr cases), ("ranks", Lean.Json.arr ranks)]).compress
+  -- Rows made of lines that may open or close a code block, and whether MD4C puts a line typed after the
+  -- row inside a code block. `openFence` does not follow lists or quotes, so the rows have none.
+  let lines := #["```", "````", "~~~", "~~~~~", "``` lean", "```penrose", "``` a`b", "~~~ a`b", "   ```",
+    "    ```", "\t```", " \t```", "``", "```  ", "```\t", "```` x", "``` ```", "~~~ ~", " ~~~", "  ~~~~",
+    "text", "", "  ", "# head", "    indented", "$x$", "$$", "é ✓", "***", "---", "| a | b |", "<div>", "[[child]]"]
+  let marker := "zqmarker"
+  let mut fences := #[]
+  for _ in [0:5000] do
+    seed := next seed
+    let mut row := #[]
+    for _ in [0:seed % 9] do
+      seed := next seed
+      row := row.push lines[seed % lines.size]!
+    let text := "\n".intercalate row.toList
+    let flags := MD4Lean.MD_DIALECT_GITHUB ||| MD4Lean.MD_FLAG_NOHTML ||| MD4Lean.MD_FLAG_LATEXMATHSPANS |||
+      MD4Lean.MD_FLAG_WIKILINKS
+    let some doc := MD4Lean.parse (text ++ "\n" ++ marker) flags | throw (IO.userError s!"cannot parse {text}")
+    let inCode := doc.blocks.any (inFence marker)
+    fences := fences.push (Lean.Json.mkObj [("text", text), ("open", inCode)])
+  IO.FS.writeFile path (Lean.Json.mkObj [("texts", Lean.Json.arr cases), ("ranks", Lean.Json.arr ranks),
+    ("fences", Lean.Json.arr fences)]).compress
 
 def main : IO Unit := IO.FS.withTempDir fun root => do
   textCases (root / "text-cases.json")

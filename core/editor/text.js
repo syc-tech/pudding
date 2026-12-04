@@ -132,7 +132,28 @@
     return a.length - b.length;
   }
 
+  // Whether a row ends inside a fenced code block that is still open, as the server's Markdown reader
+  // (MD4C) sees it: a line typed after the text would be part of the block. A fence is three or more
+  // backticks or tildes, indented by at most three spaces; a backtick fence's info has no backtick. It is
+  // closed by a line of only the same character, at least as many, indented by at most three spaces and
+  // followed by nothing but spaces (MD4C does not allow a tab there, though CommonMark does).
+  // tests/text_check.mjs compares this with MD4C on rows without lists or quotes; a fence inside a list
+  // item or a quote is read here as if it were outside it.
+  function openFence(text) {
+    let open = null;
+    for (const line of text.split("\n")) {
+      const m = /^( {0,3})(`{3,}|~{3,})(.*)$/.exec(line);
+      if (open) {
+        if (m && m[2][0] === open[0] && m[2].length >= open.length && /^ *$/.test(m[3])) open = null;
+      } else if (m && !(m[2][0] === "`" && m[3].includes("`"))) {
+        open = m[2];
+      }
+    }
+    return open !== null;
+  }
+
   exports.Text = Text;
+  exports.openFence = openFence;
   exports.between = between;
   exports.compareRanks = compareRanks;
 })(typeof module !== "undefined" ? module.exports : (window.PuddingText = {}));

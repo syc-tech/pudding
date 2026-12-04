@@ -447,7 +447,8 @@ places is a conflict, and neither copy is overwritten. Hidden files, `dist`,
 
 `lake exe pudding` serves an outline editor at `/editor/NOTEBOOK` to signed-in
 users. Each row is Markdown with `$math$`, `[[name]]` for a named child row and
-` ```penrose ` diagrams, edited in place like a document. Enter adds a row, Tab
+` ```penrose ` diagrams, edited in place like a document. Enter adds a row,
+except inside a fenced code block that is still open, where it adds a line, Tab
 and Shift+Tab indent and outdent, ↑ and ↓ move between rows, and typing `/` in
 an empty row lists the kinds of block, taken from the schema the server sends.
 Drag a row by its bullet to move it before, after or inside another. Clicking a
