@@ -301,7 +301,7 @@ def hello : Pudding.Page :=
 | `lake exe pudding api` | Write the public site response to standard output as JSON. |
 | `lake exe pudding ui [response.json]` | Render a response from a file or standard input to `dist/`. |
 | `lake exe pudding import` | Refresh the database from the site's Markdown files. Deleted sources drop out. DB-authored pages at other routes and values in other scopes are retained. |
-| `lake exe pudding migrate` | Upgrade a format 4 or 5 database, or convert a version 3 one, checking every version first. |
+| `lake exe pudding migrate` | Upgrade a format 4 or 5 database, or convert a version 3 one, checking every version first. Also move accounts from `accounts.json` into their own database. |
 | `lake exe pudding render` | Render stored pages to HTML and copy static assets. Works with the Markdown sources and YAML removed. |
 | `lake exe pudding export ../exported-docs` | Write page bodies as plain Markdown into a new directory, preserving relative paths. Use a destination outside the site to keep exports out of future imports. |
 
@@ -599,6 +599,20 @@ one lane, and a 256-bit verifier. A separate owner-readable signing key is
 generated when the first account is provisioned. Passwords, verifiers, and
 sessions are excluded from the content snapshot, Markdown export and plugin
 context. Public reads still work on a fresh site before account provisioning.
+
+The accounts are a database of their own, `accounts.pudding`, apart from the
+site's. It holds the users by login, the groups by name, the sessions and the
+limits on sign-ins, each as a pointer, so a login or a group name can exist
+only once. Every change is a commit whose author and message say what
+happened, such as `bo signed in`, `A sign-in as bo failed` or
+`bo added ada to club`, so the history is a record of who did what. It keeps
+no secrets: a session is kept as the SHA-256 hash of its ID, and the password
+verifiers are in `verifiers.json`, which is overwritten when one changes and so
+keeps no old ones. The rest of Pudding reads the accounts only as they are now
+(below). Accounts kept in `accounts.json` by an earlier version are moved by
+`lake exe pudding migrate`, which checks them and keeps the old file as
+`accounts.json.migrated`; delete it once you no longer need it, since it holds
+the old verifiers.
 
 ### Permissions
 

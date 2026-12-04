@@ -124,6 +124,58 @@ def textCases (path : System.FilePath) : IO Unit := do
   IO.FS.writeFile path (Lean.Json.mkObj [("texts", Lean.Json.arr cases), ("ranks", Lean.Json.arr ranks),
     ("fences", Lean.Json.arr fences)]).compress
 
+/-- The accounts' own database: its history, what it does not keep, and moving accounts into it. -/
+def accountTests (root : System.FilePath) (adaId boToken : String) : IO Unit := do
+  -- The accounts are a database of their own, whose history says who did what.
+  let log ← PuddingDB.Log.Log.open (Auth.accountsPath root)
+  let mut said := #[]
+  let mut next ← PuddingDB.Repo.head? log
+  while true do
+    let some commit := next | break
+    said := said.push commit.message
+    next ← commit.previous.mapM (PuddingDB.Repo.getCommit log)
+  for line in ["Added ada as an editor", "bo signed in", "bo made the group club", "bo added ada to club",
+      "bo removed ada from club"] do
+    check (said.contains line) s!"the accounts' history says: {line}"
+  check ((← Auth.login root "bo" "not the password at all") matches .denied) "a wrong password"
+  check (← PuddingDB.Repo.head? log).isSome "reopened"
+  let log ← PuddingDB.Log.Log.open (Auth.accountsPath root)
+  check (((← PuddingDB.Repo.head? log).map (·.message)) == some "A sign-in as bo failed") "and the failure is recorded"
+  -- It keeps no secrets: no password verifier, and no session ID, which is in the token.
+  let bytes ← IO.FS.readBinFile (Auth.accountsPath root)
+  let raw := bytes.toList
+  let contains := fun (needle : String) =>
+    let n := needle.toUTF8.toList
+    (List.range (raw.length + 1 - n.length)).any fun i => (raw.drop i).take n.length == n
+  check (contains "root-admin") "logins are in the history"
+  for account in (← Auth.load root).accounts do
+    let v := account.argon2idV1
+    check (!v.digest.isEmpty && !contains v.digest && !contains v.salt) s!"{account.user.login}'s verifier is not in the history"
+  let jti := ((boToken.splitOn ".")[1]?.bind fun part => do
+    let json ← (String.fromUTF8? (← Leancrypto.Codec.Base64Url.decodeString part)).bind (Lean.Json.parse · |>.toOption)
+    (json.getObjValAs? String "jti").toOption).getD ""
+  check (!jti.isEmpty && !contains jti && contains (Auth.sessionKey jti)) "a session is kept only as its ID's hash"
+  -- Accounts kept in accounts.json, as before, are moved by `pudding migrate`.
+  IO.FS.withTempDir fun old => do
+    let dir := old / ".pudding" / "auth"
+    IO.FS.createDirAll dir
+    IO.FS.writeBinFile (dir / "signing.key") (← IO.FS.readBinFile (root / ".pudding" / "auth" / "signing.key"))
+    let now := (← Std.Time.Timestamp.now).toSecondsSinceUnixEpoch.toInt
+    let current ← Auth.load root
+    let legacy : Auth.State := { current with sessions := #[⟨"raw-session-id", adaId, now + 600⟩], failures := #[] }
+    IO.FS.writeFile (dir / "accounts.json") (Lean.toJson legacy).compress
+    check ((← (Auth.login old "ada" "a long enough password").toBaseIO) matches .error _) "old accounts are not read as if there were none"
+    check ((← Auth.migrate old) == some legacy.accounts.size) "migrated"
+    check (!(← (dir / "accounts.json").pathExists) && (← (dir / "accounts.json.migrated").pathExists)) "the old file is kept aside"
+    let moved ← Auth.load old
+    check (moved.groups.map (·.name) == legacy.groups.map (·.name)) "groups moved"
+    check (moved.sessions.map (·.id) == #[Auth.sessionKey "raw-session-id"]) "sessions moved, as hashes"
+    let signedIn := match ← Auth.login old "ada" "a long enough password" with
+      | .success .. => true
+      | _ => false
+    check signedIn "passwords still work"
+    check ((← Auth.migrate old) == none) "a second migration does nothing"
+
 def main : IO Unit := IO.FS.withTempDir fun root => do
   textCases (root / "text-cases.json")
   let node ← IO.Process.output { cmd := "node", args := #["tests/text_check.mjs", (root / "text-cases.json").toString] }
@@ -318,4 +370,5 @@ def main : IO Unit := IO.FS.withTempDir fun root => do
   room ← Room.save room "editor"
   check (← Room.load root "ideas").rows.isEmpty "removed in the database too"
   check (← Room.load root "ideas").published.isEmpty "what the notebook published is saved"
+  accountTests root ada.id boToken
   IO.println "room tests passed"

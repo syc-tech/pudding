@@ -44,6 +44,8 @@ def Pudding.runCLI (args : List String) (registry : Plugins.Registry names) : IO
       for p in r.conflicts do IO.eprintln s!"conflict: {p} changed on disk and in the database"
       throw (IO.userError "nothing was synced; make the conflicting files match one side, then sync again")
   | ["migrate"] =>
+    if let some count ← Pudding.Auth.migrate root then
+      IO.println s!"Moved {count} account(s) into their own database, and checked them. The old file is kept as .pudding/auth/accounts.json.migrated, with the old password verifiers in it; delete it when you no longer need it."
     if let some (format, count) ← PuddingDB.History.upgrade root then
       IO.println s!"Upgraded {count} commit(s) from format {format}, and checked every version. The original is kept as .pudding/store.pudding.format{format}."
     else if ← (PuddingDB.History.currentPath root).pathExists then

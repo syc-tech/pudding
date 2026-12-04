@@ -52,8 +52,12 @@ private def validateNew (s : State) (name password : String) : Except Registrati
   if s.accounts.any (·.user.login == login) || s.groups.any (·.name == login) then throw .duplicate
   return login
 
+/-- A role, with its article. -/
+private def roleName : Role → String
+  | .reader => "a reader" | .editor => "an editor" | .admin => "an administrator"
+
 private def createAccount (root : System.FilePath) (s : State) (login : String) (role : Role)
-    (password : String) : IO User := do
+    (password : String) (author : String) : IO User := do
   let verifier ← newVerifier password
   IO.FS.createDirAll (dir root)
   IO.Prim.setAccessRights (dir root) 0o700
@@ -62,13 +66,15 @@ private def createAccount (root : System.FilePath) (s : State) (login : String) 
     unless s.accounts.isEmpty do throw (IO.userError "Missing JWT signing key")
     saveFile keyFile (← randomBytes 32)
   let u : User := ⟨encodeString (← randomBytes 16), login, role, true⟩
-  save root { s with accounts := s.accounts.push ⟨u, verifier⟩ }
+  save root { s with accounts := s.accounts.push ⟨u, verifier⟩ } (if author.isEmpty then login else author)
+    s!"Added {login} as {roleName role}"
   return u
 
-private def addLocked (root : System.FilePath) (name : String) (role : Role) (password : String) : IO User := do
+private def addLocked (root : System.FilePath) (name : String) (role : Role) (password : String)
+    (author : String) : IO User := do
   let s ← load root
   let login ← IO.ofExcept ((validateNew s name password).mapError RegistrationError.message)
-  createAccount root s login role password
+  createAccount root s login role password author
 
 /-- Public enrollment has no role parameter. Validate and reserve the login under the host writer lock. -/
 def register (root : System.FilePath) (name password : String) : IO (Except RegistrationError User) :=
@@ -80,17 +86,19 @@ def register (root : System.FilePath) (name password : String) : IO (Except Regi
     match validateNew s name password with
     | .error e => return .error e
     | .ok login =>
-      return .ok (← createAccount root { s with registrations := recent.push now } login .reader password)
+      return .ok (← createAccount root { s with registrations := recent.push now } login .reader password "")
 
-def addUser (root : System.FilePath) (name : String) (role : Role) (password : String) : IO User :=
-  withSiteWriter root (addLocked root name role password)
+/-- Add an account. `author` is who did, for the accounts' history: the command line by default. -/
+def addUser (root : System.FilePath) (name : String) (role : Role) (password : String)
+    (author := "local:user") : IO User :=
+  withSiteWriter root (addLocked root name role password author)
 
 inductive Change where
   | password (secret : String)
   | enabled (enable : Bool)
   | role (value : Role)
 
-private def changeLocked (root : System.FilePath) (login : String) (change : Change) : IO Unit := do
+private def changeLocked (root : System.FilePath) (login : String) (change : Change) (author : String) : IO Unit := do
   let s ← load root
   let some idx := s.accounts.findIdx? (·.user.login == login.toLower) | throw (IO.userError "Unknown login")
   let some account := s.accounts[idx]? | throw (IO.userError "Unknown login")
@@ -98,11 +106,16 @@ private def changeLocked (root : System.FilePath) (login : String) (change : Cha
     | .password p => do pure { account with argon2idV1 := ← newVerifier p }
     | .enabled b => pure { account with user.enabled := b }
     | .role r => pure { account with user.role := r }
+  let what := match change with
+    | .password _ => s!"Changed {account.user.login}'s password"
+    | .enabled true => s!"Enabled {account.user.login}"
+    | .enabled false => s!"Disabled {account.user.login}"
+    | .role r => s!"Made {account.user.login} {roleName r}"
   save root { s with accounts := s.accounts.setIfInBounds idx updated,
-                     sessions := s.sessions.filter (·.user != account.user.id) }
+                     sessions := s.sessions.filter (·.user != account.user.id) } author (what ++ ", which signed them out")
 
-def changeUser (root : System.FilePath) (login : String) (change : Change) : IO Unit :=
-  withSiteWriter root (changeLocked root login change)
+def changeUser (root : System.FilePath) (login : String) (change : Change) (author := "local:user") : IO Unit :=
+  withSiteWriter root (changeLocked root login change author)
 
 private def policy : Jose.Policy :=
   { algs := #[.hs256], issuer := "pudding-host", audience := #["pudding-api"], typ := some "at+jwt" }
@@ -117,7 +130,7 @@ inductive LoginResult where
   | success (user : User) (token : String)
 
 def login (root : System.FilePath) (name password : String) : IO LoginResult := do
-  unless ← (statePath root).pathExists do return .denied
+  unless (← (accountsPath root).pathExists) || (← (legacyPath root).pathExists) do return .denied
   if password.utf8ByteSize > 1024 || name.utf8ByteSize > 64 then return .denied
   withSiteWriter root do
     let s ← load root
@@ -131,7 +144,8 @@ def login (root : System.FilePath) (name password : String) : IO LoginResult := 
     let candidate ← derive password (salt.getD (ByteArray.mk (Array.replicate 16 0)))
     let validHash := Libcrypto.constantTimeEq candidate (expected.getD (ByteArray.mk (Array.replicate 32 0)))
     if !validHash || !account.any (·.user.enabled) then
-      save root { s with failures := failures.push now }
+      -- The name is at most 64 bytes, and recorded as it was typed.
+      save root { s with failures := failures.push now } name s!"A sign-in as {name} failed"
       return .denied
     let some a := account | return .denied
     let sid := encodeString (← randomBytes 24)
@@ -141,7 +155,8 @@ def login (root : System.FilePath) (name password : String) : IO LoginResult := 
     let .ok token := Jose.Pure.token .hs256 (.oct (← key root))
         "{\"alg\":\"HS256\",\"typ\":\"at+jwt\"}" payload.compress | throw (IO.userError "JWT signing failed")
     let sessions := s.sessions.filter (·.expires > now)
-    save root { s with failures, sessions := sessions.push ⟨sid, a.user.id, expires⟩ }
+    save root { s with failures, sessions := sessions.push ⟨sessionKey sid, a.user.id, expires⟩ } a.user.login
+      s!"{a.user.login} signed in"
     return .success a.user token
 
 structure Principal where
@@ -150,7 +165,7 @@ structure Principal where
   private session : String
 
 def authenticate (root : System.FilePath) (token : String) : IO (Option Principal) := do
-  if token.isEmpty || token.utf8ByteSize > 4096 || !(← (statePath root).pathExists) then return none
+  if token.isEmpty || token.utf8ByteSize > 4096 || !(← (accountsPath root).pathExists) then return none
   let keys := Jose.Pure.keySet (.ofKeys #[⟨.oct (← key root), none, some .hs256⟩])
   let now ← Std.Time.Timestamp.now
   let .ok claims := Jose.Pure.jwt policy keys token now | return none
@@ -158,14 +173,15 @@ def authenticate (root : System.FilePath) (token : String) : IO (Option Principa
   return do
     let sub ← claims.subject
     let sid ← claims.id
-    let session ← s.sessions.find? (fun v => v.id == sid && v.user == sub)
+    let session ← s.sessions.find? (fun v => v.id == sessionKey sid && v.user == sub)
     guard (session.expires > now.toSecondsSinceUnixEpoch.toInt)
     let account ← s.accounts.find? (fun a => a.user.id == sub && a.user.enabled)
     return ⟨account.user, sid⟩
 
 def logout (root : System.FilePath) (p : Principal) : IO Unit := withSiteWriter root do
   let s ← load root
-  save root { s with sessions := s.sessions.filter (·.id != p.session) }
+  save root { s with sessions := s.sessions.filter (·.id != sessionKey p.session) } p.user.login
+    s!"{p.user.login} signed out"
 
 def Principal.canEdit (p : Principal) := p.user.role != .reader
 
@@ -184,7 +200,7 @@ def createGroup (root : System.FilePath) (p : Principal) (name : String) : IO (E
     unless validName name do return .error "Use a name with 1–64 lowercase letters, digits, hyphens or underscores."
     if s.accounts.any (·.user.login == name) || s.groups.any (·.name == name) then return .error "That name is taken."
     let g : Group := ⟨name, #[p.user.id], #[p.user.id]⟩
-    save root { s with groups := s.groups.push g }
+    save root { s with groups := s.groups.push g } p.user.login s!"{p.user.login} made the group {name}"
     return .ok g
 
 inductive GroupChange where
@@ -198,6 +214,10 @@ def changeGroup (root : System.FilePath) (p : Principal) (name : String) (change
     let g := s.groups[i]!
     unless g.owners.contains p.user.id || p.user.role == .admin do return .error "Only the group's owners can change it."
     let find := fun (login : String) => (s.accounts.find? (·.user.login == login.toLower)).map (·.user.id)
+    let what := match change with
+      | .add login => s!"{p.user.login} added {login.toLower} to {name}"
+      | .remove login => s!"{p.user.login} removed {login.toLower} from {name}"
+      | .owner login => s!"{p.user.login} made {login.toLower} an owner of {name}"
     let g ← match change with
       | .add login =>
         let some id := find login | return .error s!"There is no user {login}."
@@ -210,12 +230,12 @@ def changeGroup (root : System.FilePath) (p : Principal) (name : String) (change
         let some id := find login | return .error s!"There is no user {login}."
         unless g.members.contains id do return .error s!"{login} is not a member."
         pure (if g.owners.contains id then g else { g with owners := g.owners.push id })
-    save root { s with groups := s.groups.set! i g }
+    save root { s with groups := s.groups.set! i g } p.user.login what
     return .ok g
 
 def namespaces (root : System.FilePath) (user : User) : IO (Array String) := return (← load root).namespaces user
 
-/-- For showing or hiding a notebook. Changing one needs a ``Write` permission. -/
+/-- For showing or hiding a notebook. Changing one needs a `Write` permission. -/
 def canOpen (root : System.FilePath) (userId notebook : String) : IO Bool :=
   return (← load root).mayOpen userId notebook
 
@@ -224,7 +244,7 @@ client that keeps refreshing stays signed in without its password. -/
 def refresh (root : System.FilePath) (p : Principal) : IO (Option String) := withSiteWriter root do
   let s ← load root
   let now := (← Std.Time.Timestamp.now).toSecondsSinceUnixEpoch.toInt
-  unless s.sessions.any (fun v => v.id == p.session && v.expires > now) do return none
+  unless s.sessions.any (fun v => v.id == sessionKey p.session && v.expires > now) do return none
   unless s.accounts.any (fun a => a.user.id == p.user.id && a.user.enabled) do return none
   let sid := encodeString (← randomBytes 24)
   let expires := now + 600
@@ -232,8 +252,9 @@ def refresh (root : System.FilePath) (p : Principal) : IO (Option String) := wit
     ("sub", toJson p.user.id), ("jti", toJson sid), ("iat", toJson now), ("exp", toJson expires)]
   let .ok token := Jose.Pure.token .hs256 (.oct (← key root))
       "{\"alg\":\"HS256\",\"typ\":\"at+jwt\"}" payload.compress | throw (IO.userError "JWT signing failed")
-  let sessions := s.sessions.filter (fun v => v.expires > now && v.id != p.session)
-  save root { s with sessions := sessions.push ⟨sid, p.user.id, expires⟩ }
+  let sessions := s.sessions.filter (fun v => v.expires > now && v.id != sessionKey p.session)
+  save root { s with sessions := sessions.push ⟨sessionKey sid, p.user.id, expires⟩ } p.user.login
+    s!"{p.user.login} stayed signed in"
   return some token
 
 inductive Administration where
@@ -253,8 +274,8 @@ def administer (root : System.FilePath) (token : String) (cmd : Administration) 
     try
       match cmd with
       | .list => pure ()
-      | .add name role password => discard <| addLocked root name role password
-      | .update name change => changeLocked root name change
+      | .add name role password => discard <| addLocked root name role password actor.user.login
+      | .update name change => changeLocked root name change actor.user.login
     catch e =>
       if e matches .userError _ then return .invalid else throw e
     return .ok (← users root)

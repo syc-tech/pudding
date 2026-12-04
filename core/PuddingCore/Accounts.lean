@@ -1,45 +1,58 @@
 import PuddingCore.HostState
+import PuddingDB.History
 import Lean
 
 /-! The site's accounts and groups, and the permissions they give. This module needs no cryptography, so
-the rest of Pudding can take permissions without depending on how people sign in (`PuddingCore.Auth`). -/
+the rest of Pudding can take permissions without depending on how people sign in (`PuddingCore.Auth`).
+
+The accounts are a database of their own, `.pudding/auth/accounts.pudding`, apart from the site's. Every
+change to them is a commit whose author and message say what happened, such as a sign-in, a failed one, or
+someone joining a group, so its history is the record of who did what. It keeps no secrets: a session is
+kept as the hash of its ID, and password verifiers are in `verifiers.json` beside it, which is overwritten
+when one changes and so keeps no old ones. The rest of Pudding reads the accounts only as they are now,
+through `Current` (below). -/
 
 namespace Pudding.Auth
-open Lean
+open Lean PuddingDB PuddingDB.Log PuddingDB.Repo
 
 inductive Role where
   | reader | editor | admin
-  deriving BEq, ToJson, FromJson
+  deriving BEq, ToJson, FromJson, Encode, Decode
 
 structure User where
   id : String
   login : String
   role : Role
   enabled : Bool := true
-  deriving ToJson, FromJson
+  deriving BEq, ToJson, FromJson, Encode, Decode
 
 structure Verifier where
   salt : String
   digest : String
-  deriving ToJson, FromJson
+  deriving BEq, ToJson, FromJson
 
 structure Account where
   user : User
   argon2idV1 : Verifier
   deriving ToJson, FromJson
 
+/-- A signed-in session. `id` is the hash of the ID in the session's token (`sessionKey`). -/
 structure Session where
   id : String
   user : String
   expires : Int
-  deriving ToJson, FromJson
+  deriving BEq, ToJson, FromJson, Encode, Decode
+
+/-- What is kept of a session's ID: its SHA-256 hash, so that the accounts' history holds nothing that
+would let someone use a session. -/
+def sessionKey (id : String) : String := History.hexId (Merkle.sha256 id.toUTF8)
 
 /-- A group of users with its own namespace for published pages. Owners manage the members. -/
 structure Group where
   name : String
   owners : Array String
   members : Array String
-  deriving ToJson, FromJson, Inhabited
+  deriving BEq, ToJson, FromJson, Inhabited, Encode, Decode
 
 structure State where
   accounts : Array Account := #[]
@@ -50,19 +63,10 @@ structure State where
   deriving ToJson, FromJson
 
 def dir (root : System.FilePath) := root / ".pudding" / "auth"
-def statePath (root : System.FilePath) := dir root / "accounts.json"
-
-def load (root : System.FilePath) : IO State := do
-  let path := statePath root
-  unless ← path.pathExists do return {}
-  let text ← IO.FS.readFile path
-  let .ok (.obj fields) := Lean.Json.parse text | throw (IO.userError "Invalid host account store")
-  -- Account files written before self-registration have no enrollment window.
-  let fields := if fields.contains "registrations" then fields else fields.insert "registrations" (.arr #[])
-  -- Account files written before groups have none.
-  let fields := if fields.contains "groups" then fields else fields.insert "groups" (.arr #[])
-  let .ok state := fromJson? (Lean.Json.obj fields) | throw (IO.userError "Invalid host account store")
-  return state
+def accountsPath (root : System.FilePath) := dir root / "accounts.pudding"
+def verifiersPath (root : System.FilePath) := dir root / "verifiers.json"
+/-- Where accounts were kept before they had a database. `pudding migrate` moves them. -/
+def legacyPath (root : System.FilePath) := dir root / "accounts.json"
 
 def randomBytes (count : Nat) : IO ByteArray := do
   let source ← IO.FS.Handle.mk "/dev/urandom" .read
@@ -84,8 +88,129 @@ def saveFile (path : System.FilePath) (bytes : ByteArray) : IO Unit := do
     IO.FS.removeFile temp
     throw e
 
-def save (root : System.FilePath) (s : State) :=
-  saveFile (statePath root) (toJson s).compress.toUTF8
+/-! ### The accounts database -/
+
+def usersScope := "users"
+def groupsScope := "groups"
+def sessionsScope := "sessions"
+def limitsScope := "limits"
+
+private def decodeAll [Decode α] (what : String) (pointers : Array (String × Repo.Target)) : IO (Array α) :=
+  pointers.mapM fun (name, t) => match (decode t.value : Except String α) with
+    | .ok x => pure x
+    | .error e => throw (IO.userError s!"damaged accounts: {what} {name}: {e}")
+
+/-- A password verifier, with the ID of its account. -/
+private structure Keyed where
+  id : String
+  verifier : Verifier
+  deriving ToJson, FromJson
+
+private def readVerifiers (root : System.FilePath) : IO (Std.HashMap String Verifier) := do
+  let path := verifiersPath root
+  unless ← path.pathExists do return {}
+  let .ok (list : Array Keyed) := Lean.Json.parse (← IO.FS.readFile path) >>= fromJson?
+    | throw (IO.userError s!"{path} is damaged")
+  return Std.HashMap.ofList (list.map fun k => (k.id, k.verifier)).toList
+
+/-- The accounts as they are now. -/
+def load (root : System.FilePath) : IO State := do
+  let path := accountsPath root
+  unless ← path.pathExists do
+    if ← (legacyPath root).pathExists then
+      throw (IO.userError s!"{legacyPath root} keeps the accounts in an older way. Run `pudding migrate` to move them into their own database.")
+    return {}
+  let log ← Log.open path
+  let some commit ← Repo.head? log | return {}
+  let verifiers ← readVerifiers root
+  let users : Array User ← decodeAll "user" (← Repo.pointers log commit usersScope)
+  let limit := fun (name : String) => do
+    let some t ← Repo.pointer? log commit limitsScope name | return #[]
+    match (decode t.value : Except String (Array Int)) with
+    | .ok xs => pure xs
+    | .error e => throw (IO.userError s!"damaged accounts: {name}: {e}")
+  return {
+    -- An account without a verifier cannot sign in: no password derives to an empty digest.
+    accounts := users.map fun u => ⟨u, (verifiers.get? u.id).getD ⟨"", ""⟩⟩
+    groups := ← decodeAll "group" (← Repo.pointers log commit groupsScope)
+    sessions := ← decodeAll "session" (← Repo.pointers log commit sessionsScope)
+    failures := ← limit "failures"
+    registrations := ← limit "registrations" }
+
+/-- The moves that make a scope hold exactly `next`, given what it holds now. -/
+private def movesTo (scope : String) (now : Array (String × Repo.Target)) (next : Array (String × Value)) :
+    Array Move := Id.run do
+  let old := Std.HashMap.ofList now.toList
+  let new := Std.HashMap.ofList next.toList
+  let mut moves := #[]
+  for (name, value) in next do
+    unless (old.get? name).map (·.value) == some value do moves := moves.push ⟨scope, name, some { value }⟩
+  for (name, _) in now do
+    unless new.contains name do moves := moves.push ⟨scope, name, none⟩
+  return moves
+
+/-- Record a change to the accounts, as one commit by `author` that says `what` happened. Verifiers are
+written first, so a new password works as soon as anything records it. The caller holds the exclusive site
+lock. -/
+def save (root : System.FilePath) (s : State) (author what : String) : IO Unit := do
+  IO.FS.createDirAll (dir root)
+  IO.Prim.setAccessRights (dir root) 0o700
+  let verifiers := Std.HashMap.ofList (s.accounts.map fun a => (a.user.id, a.argon2idV1)).toList
+  let known ← readVerifiers root
+  unless verifiers.size == known.size && verifiers.toList.all (fun (id, v) => known.get? id == some v) do
+    let list := (s.accounts.map fun a => ({ id := a.user.id, verifier := a.argon2idV1 } : Keyed))
+    saveFile (verifiersPath root) (toJson list).compress.toUTF8
+  let log ← Log.open (accountsPath root) (writable := true)
+  -- Only the site's owner may read the accounts, as with everything in this folder.
+  for path in [accountsPath root, (accountsPath root).addExtension "index"] do
+    if ← path.pathExists then IO.Prim.setAccessRights path 0o600
+  let head ← Repo.head? log
+  let now := fun (scope : String) => match head with
+    | some c => Repo.pointers log c scope
+    | none => pure #[]
+  let moves :=
+    movesTo usersScope (← now usersScope) (s.accounts.map fun a => (a.user.login, encode a.user)) ++
+    movesTo groupsScope (← now groupsScope) (s.groups.map fun g => (g.name, encode g)) ++
+    movesTo sessionsScope (← now sessionsScope) (s.sessions.map fun v => (v.id, encode v)) ++
+    movesTo limitsScope (← now limitsScope) #[("failures", encode s.failures), ("registrations", encode s.registrations)]
+  if moves.isEmpty then return
+  discard <| Repo.commit log author what #[] moves (head.map (·.link))
+
+/-- The accounts as `accounts.json` kept them. -/
+private def loadLegacy (root : System.FilePath) : IO State := do
+  let text ← IO.FS.readFile (legacyPath root)
+  let .ok (.obj fields) := Lean.Json.parse text | throw (IO.userError "Invalid host account store")
+  -- Account files written before self-registration have no enrollment window.
+  let fields := if fields.contains "registrations" then fields else fields.insert "registrations" (.arr #[])
+  -- Account files written before groups have none.
+  let fields := if fields.contains "groups" then fields else fields.insert "groups" (.arr #[])
+  let .ok state := fromJson? (Lean.Json.obj fields) | throw (IO.userError "Invalid host account store")
+  return state
+
+/-- Move the accounts from `accounts.json` into their own database, if they are still there. The result is
+read back and compared with the original before the old file is renamed `accounts.json.migrated`. Sessions
+carry over, so nobody is signed out. Returns the number of accounts. -/
+def migrate (root : System.FilePath) : IO (Option Nat) := withSiteWriter root do
+  unless ← (legacyPath root).pathExists do return none
+  if ← (accountsPath root).pathExists then
+    throw (IO.userError s!"Both {legacyPath root} and {accountsPath root} exist. Move one of them aside.")
+  let old ← loadLegacy root
+  let s := { old with sessions := old.sessions.map fun v => { v with id := sessionKey v.id } }
+  try
+    save root s "local:migrate" "Moved the accounts from accounts.json"
+    let back ← load root
+    let same := back.accounts.size == s.accounts.size &&
+      s.accounts.all (fun a => back.accounts.any fun b => b.user == a.user && b.argon2idV1 == a.argon2idV1) &&
+      back.groups.size == s.groups.size && s.groups.all back.groups.contains &&
+      back.sessions.size == s.sessions.size && s.sessions.all back.sessions.contains &&
+      back.failures == s.failures && back.registrations == s.registrations
+    unless same do throw (IO.userError "the moved accounts do not match accounts.json")
+  catch e =>
+    for path in [accountsPath root, (accountsPath root).addExtension "index", verifiersPath root] do
+      if ← path.pathExists then IO.FS.removeFile path
+    throw e
+  IO.FS.rename (legacyPath root) ((legacyPath root).addExtension "migrated")
+  return some s.accounts.size
 
 /-- The namespaces a user may publish into: their own, their groups', and the global one for administrators,
 which is the empty name. -/
