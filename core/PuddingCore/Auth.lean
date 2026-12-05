@@ -1,4 +1,5 @@
 import PuddingCore.Accounts
+import PuddingCore.ReadPolicy
 import Lean
 import Jose.Jwt
 import Libcrypto.Evp.Kdf
@@ -34,15 +35,6 @@ def RegistrationError.message : RegistrationError → String
   | .invalidPassword => passwordRule
   | .duplicate => "That login is unavailable."
   | .throttled => "Too many registrations. Try again in a minute."
-
-/-- Names that are paths of the site itself, so no user, group or global page may take them. -/
-def reservedNames : List String :=
-  ["account", "accounts", "api", "editor", "_pudding", "static", "assets", "admin", "groups", "group", "users",
-   "user", "login", "logout", "register", "settings", "notes", "index", "dist", "help", "about-pudding"]
-
-def validName (name : String) : Bool :=
-  !name.isEmpty && name.length ≤ 64 && name.toList.all (fun c => ('a' ≤ c && c ≤ 'z') || c.isDigit || c == '-' || c == '_') &&
-    !reservedNames.contains name
 
 private def validateNew (s : State) (name password : String) : Except RegistrationError String := do
   let login := name.toLower
@@ -206,46 +198,129 @@ def groups (root : System.FilePath) : IO (Array Group) := return (← load root)
 def loginOf (root : System.FilePath) (id : String) : IO String := do
   return (((← load root).accounts.find? (·.user.id == id)).map (·.user.login)).getD "?"
 
-/-- Create a group owned by its creator. -/
+/-- Create a group whose only member is its creator. Nobody else is affected, so nobody else is asked. -/
 def createGroup (root : System.FilePath) (p : Principal) (name : String) : IO (Except String Group) :=
   withSiteWriter root do
     let s ← load root
     let name := name.toLower
     unless validName name do return .error "Use a name with 1–64 lowercase letters, digits, hyphens or underscores."
     if s.accounts.any (·.user.login == name) || s.groups.any (·.name == name) then return .error "That name is taken."
-    let g : Group := ⟨name, #[p.user.id], #[p.user.id]⟩
+    let g : Group := ⟨name, #[p.user.id]⟩
     save root { s with groups := s.groups.push g } p.user.login s!"{p.user.login} made the group {name}"
     return .ok g
 
-inductive GroupChange where
-  | add (login : String) | remove (login : String) | owner (login : String)
+private def loginIn (s : State) (id : String) : String :=
+  ((s.accounts.find? (·.user.id == id)).map (·.user.login)).getD "?"
 
-/-- Change a group's members. Only its owners, or an administrator, may. -/
-def changeGroup (root : System.FilePath) (p : Principal) (name : String) (change : GroupChange) : IO (Except String Group) :=
+/-- A proposal's steps in words, such as "adding bo and removing cy". -/
+def describeSteps (s : State) (steps : Array GroupStep) : String :=
+  let words := steps.toList.map fun
+    | .add u => s!"adding {loginIn s u}"
+    | .remove u => s!"removing {loginIn s u}"
+  match words.reverse with
+  | [] => "no change"
+  | [w] => w
+  | last :: rest => ", ".intercalate rest.reverse ++ " and " ++ last
+
+private def andList : List String → String
+  | [] => "nobody"
+  | [a] => a
+  | xs => ", ".intercalate xs.dropLast ++ " and " ++ xs.getLast!
+
+/-- Apply a proposal everyone has agreed to, and record it with who agreed. -/
+private def settle (root : System.FilePath) (s : State) (p : Proposal) (author what : String) : IO (Option Group) := do
+  if !s.agreed p then
+    save root s author what
+    return none
+  let some i := s.groups.findIdx? (·.name == p.group) | save root s author what; return none
+  let g := s.groups[i]!.after p.steps
+  let agreed := andList ((s.approvers p).toList.map (loginIn s))
+  save root { s with groups := s.groups.set! i g, proposals := s.proposals.filter (·.id != p.id) } author
+    s!"{what}, so {p.group} changed by {describeSteps s p.steps}, as {agreed} agreed"
+  return some g
+
+/-- Propose changing a group's members. A member may propose anything; anyone else may only ask to join.
+The proposer approves it. If nobody else needs to, it takes effect at once, and the result is `true`. -/
+def propose (root : System.FilePath) (p : Principal) (group : String) (steps : Array (Bool × String)) :
+    IO (Except String Bool) := withSiteWriter root do
+  let s ← load root
+  let some g := s.groups.find? (·.name == group) | return .error "There is no such group."
+  let mut out := #[]
+  for (adding, login) in steps do
+    let some u := (s.accounts.find? (·.user.login == login.toLower)).map (·.user) | return .error s!"There is no user {login}."
+    unless u.enabled do return .error s!"{u.login} cannot sign in, so cannot agree."
+    if adding then
+      if g.members.contains u.id then return .error s!"{u.login} is already a member."
+      out := out.push (GroupStep.add u.id)
+    else
+      unless g.members.contains u.id do return .error s!"{u.login} is not a member."
+      out := out.push (GroupStep.remove u.id)
+  if out.isEmpty then return .error "Propose at least one change."
+  unless g.members.contains p.user.id || out == #[.add p.user.id] do
+    return .error s!"Only members of {group} can propose changes to it. You can ask to join."
+  let id := encodeString (← randomBytes 12)
+  let proposal : Proposal := ⟨id, group, p.user.id, out, #[p.user.id]⟩
+  let s := { s with proposals := s.proposals.push proposal }
+  let done ← settle root s proposal p.user.login s!"{p.user.login} proposed {describeSteps s out} in {group}"
+  return .ok done.isSome
+
+/-- Approve a proposal. It takes effect when the last person it asks approves. -/
+def approve (root : System.FilePath) (p : Principal) (id : String) : IO (Except String (Option Group)) :=
   withSiteWriter root do
     let s ← load root
-    let some i := s.groups.findIdx? (·.name == name) | return .error "There is no such group."
-    let g := s.groups[i]!
-    unless g.owners.contains p.user.id || p.user.role == .admin do return .error "Only the group's owners can change it."
-    let find := fun (login : String) => (s.accounts.find? (·.user.login == login.toLower)).map (·.user.id)
-    let what := match change with
-      | .add login => s!"{p.user.login} added {login.toLower} to {name}"
-      | .remove login => s!"{p.user.login} removed {login.toLower} from {name}"
-      | .owner login => s!"{p.user.login} made {login.toLower} an owner of {name}"
-    let g ← match change with
-      | .add login =>
-        let some id := find login | return .error s!"There is no user {login}."
-        pure (if g.members.contains id then g else { g with members := g.members.push id })
-      | .remove login =>
-        let some id := find login | return .error s!"There is no user {login}."
-        if g.owners == #[id] then return .error "A group needs an owner. Make someone else an owner first."
-        pure { g with members := g.members.filter (· != id), owners := g.owners.filter (· != id) }
-      | .owner login =>
-        let some id := find login | return .error s!"There is no user {login}."
-        unless g.members.contains id do return .error s!"{login} is not a member."
-        pure (if g.owners.contains id then g else { g with owners := g.owners.push id })
-    save root { s with groups := s.groups.set! i g } p.user.login what
-    return .ok g
+    let some i := s.proposals.findIdx? (·.id == id) | return .error "That proposal is no longer open."
+    let proposal := s.proposals[i]!
+    unless (s.approvers proposal).contains p.user.id do return .error "This proposal does not ask you."
+    let proposal := if proposal.approvals.contains p.user.id then proposal
+      else { proposal with approvals := proposal.approvals.push p.user.id }
+    let s := { s with proposals := s.proposals.set! i proposal }
+    return .ok (← settle root s proposal p.user.login
+      s!"{p.user.login} approved {describeSteps s proposal.steps} in {proposal.group}")
+
+/-- Decline a proposal, or withdraw one's own. Agreement must be unanimous, so it closes. -/
+def decline (root : System.FilePath) (p : Principal) (id : String) : IO (Except String Unit) :=
+  withSiteWriter root do
+    let s ← load root
+    let some proposal := s.proposals.find? (·.id == id) | return .error "That proposal is no longer open."
+    unless (s.approvers proposal).contains p.user.id || proposal.author == p.user.id do
+      return .error "This proposal does not ask you."
+    let verb := if proposal.author == p.user.id then "withdrew" else "declined"
+    save root { s with proposals := s.proposals.filter (·.id != id) } p.user.login
+      s!"{p.user.login} {verb} {describeSteps s proposal.steps} in {proposal.group}"
+    return .ok ()
+
+/-- Leave a group. Nobody else is asked: no one can be kept in a group. -/
+def leave (root : System.FilePath) (p : Principal) (group : String) : IO (Except String Unit) :=
+  withSiteWriter root do
+    let s ← load root
+    let some i := s.groups.findIdx? (·.name == group) | return .error "There is no such group."
+    unless s.groups[i]!.members.contains p.user.id do return .error s!"You are not in {group}."
+    let g := s.groups[i]!.after #[.remove p.user.id]
+    save root { s with groups := s.groups.set! i g } p.user.login s!"{p.user.login} left {group}"
+    return .ok ()
+
+/-- Every open proposal, with who it asks and who has not yet approved. -/
+def openProposals (root : System.FilePath) : IO (Array (Proposal × Array String × Array String)) := do
+  let s ← load root
+  return s.proposals.map fun p => (p, s.approvers p, (s.approvers p).filter (!p.approvals.contains ·))
+
+def describeChange (root : System.FilePath) (steps : Array GroupStep) : IO String := return describeSteps (← load root) steps
+
+/-- Set what people other than administrators may read through the socket, or with none, only the public
+scope. The policy must run. `admin`, if given, must be an administrator's ID when the change is made; the
+command line gives none, since it acts as the site's owner. -/
+def setReadPolicy (root : System.FilePath) (author : String) (text : Option String) (admin : Option String := none) :
+    IO (Except String Unit) :=
+  withSiteWriter root do
+    if let some t := text then
+      if let .error e ← ReadPolicy.check t then return .error e
+    let s ← load root
+    if let some id := admin then
+      unless (s.user? id).any (·.role == .admin) do return .error "Administrator access required"
+    let what := if text.isSome then s!"{author} set what the socket lets non-administrators read"
+      else s!"{author} reset the socket to let non-administrators read only public pages"
+    save root { s with readPolicy := text } author what
+    return .ok ()
 
 def namespaces (root : System.FilePath) (user : User) : IO (Array String) := return (← load root).namespaces user
 
@@ -321,5 +396,8 @@ def administer (root : System.FilePath) (token : String) (cmd : Administration) 
     catch e =>
       if e matches .userError _ then return .invalid else throw e
     return .ok (← users root)
+
+/-- The socket's read policy for people other than administrators, if one is set. -/
+def readPolicy (root : System.FilePath) : IO (Option String) := return (← load root).readPolicy
 
 end Pudding.Auth

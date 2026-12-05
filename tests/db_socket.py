@@ -116,6 +116,42 @@ def datalog_checks(request, change, token, visitor, program, aliases):
     edges([], "data")
 
 
+def places_checks(request, token, visitor, cli, site):
+    """The socket asks the same rule as the site about each place a change lands in."""
+    def move(auth, scope, name, target):
+        base = request(op="read", token=token)["commit"]["id"]
+        return request(op="commit", token=auth, transaction=dict(
+            base=base, message="place", changes=[], moves=[dict(scope=scope, name=name, target=target)]))
+
+    page = dict(value={"Note.mk": dict(text="mine")})
+    assert move(visitor, "data", "x", page)["error"] == "forbidden"
+    # A reader may put pages in her own namespace, as on the site, and nowhere else.
+    assert "id" in move(visitor, "public", "visitor/mine.html", page)
+    assert move(visitor, "public", "about.html", page)["error"] == "forbidden"
+    # An administrator may not write in someone else's namespace, as on the site.
+    assert move(token, "public", "visitor/mine.html", None)["error"] == "forbidden"
+    assert "id" in move(visitor, "public", "visitor/mine.html", None)
+    # A notebook's rows are its editors'; its sharing state is nobody's to write directly.
+    assert "id" in move(token, "notes/visitor/n", "row/a", page)
+    assert move(token, "notes/visitor/n", "meta/proposal", page)["error"] == "forbidden"
+    assert move(visitor, "notes/visitor/n", "row/b", page)["error"] == "forbidden"
+    # Administrators choose what others read through the socket. By default, only public pages.
+    read = lambda: request(op="pointer", token=visitor, scope="notes/visitor/n", name="row/a")
+    assert read()["error"] == "forbidden"
+    policy = dict(sources=[dict(relation="asker", type="Asker", fields=[".login"]),
+                           dict(relation="scope", type="Scope", fields=[".name", ".space"])],
+                  rules=[dict(head=dict(relation="ok", terms=["public"]), body=[]),
+                         dict(head=dict(relation="ok", terms=["$s"]),
+                              body=[dict(relation="asker", terms=["$l"]), dict(relation="scope", terms=["$s", "$l"])])],
+                  output="ok")
+    (site / "policy.json").write_text(json.dumps(policy))
+    cli("read-policy", "set", "policy.json")
+    assert read()["target"]["value"] == page["value"]
+    assert request(op="pointer", token=visitor, scope="private", name="home")["error"] == "forbidden"
+    cli("read-policy", "reset")
+    assert read()["error"] == "forbidden"
+
+
 def grant_checks(request, sql, token, visitor):
     """A grant is a token that can do only part of what its account can, and no more."""
     def commit(auth, scope, value):
@@ -245,7 +281,8 @@ def check_site(site):
         # A pattern with a different field type matches nothing.
         wrong = dict(shapes=person["shapes"][:2] + ["nat"], refined=False)
         assert request(op="query", token=token, language="type", spec=wrong)["rows"] == []
-        assert request(op="commit", token=visitor)["error"] == "forbidden"
+        assert request(op="commit", token=visitor)["error"] == "invalid_transaction"
+        places_checks(request, token, visitor, cli, site)
 
         def atom(relation, *terms):
             return dict(relation=relation, terms=terms)

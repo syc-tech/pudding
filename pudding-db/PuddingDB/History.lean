@@ -72,6 +72,12 @@ def Version.state (v : Version) (visible : String → Bool := fun _ => true) : I
     for value in ← members log commit scope do state ← IO.ofExcept (state.insertValue scope value)
   return state
 
+/-- The scopes that have members or pointers in this version. -/
+def Version.scopes (v : Version) : IO (Array String) := do
+  match v.log, v.commit with
+  | some log, some commit => return (← Repo.scopes log commit).toList.eraseDups.toArray
+  | _, _ => return #[]
+
 /-- What a caller may query in this version. -/
 def Version.view (v : Version) (visible : String → Bool) : IO View := do
   match v.log, v.commit with

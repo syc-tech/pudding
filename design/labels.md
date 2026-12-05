@@ -145,13 +145,14 @@ Not proved:
    format, so it comes last. It makes provenance queryable ("what was this page built from?") and is what
    floating integrity, data-level trust rather than writer-level, would need.
 
-## Decisions needed
+## Decisions made
 
-- **Administrators and other people's namespaces.** The site says no and the socket says yes. Step 1
-  must keep both, which means two administrator principals, or we pick one. Proposal: the socket checks
-  `public/SPACE/…` writers like the site does, and administrators who need to write there act as the
-  site (`site` authority covers every namespace for maintenance), with that recorded in the audit.
-- **Group members and declassification.** Today any member may publish into the group's space. Should
-  declassifying a group's tag need a group owner instead? Keeping today's rule is the default.
-- **Non-administrators at the socket.** Under the table, `ada` could read `notes/ada/…` through the
-  socket, which she cannot today. Step 1 keeps today's rule; widening it is a separate change.
+- **The site and the socket cannot disagree.** Both ask one rule, `writersOf` and `readersOf` over places
+  (`core/PuddingCore/Accounts.lean`), so an administrator writes into nobody's namespace through either.
+  A third kind of writer came out of it: a notebook's sharing state (who has approved) is the protocol's,
+  and nobody writes it directly, or approvals could be forged.
+- **Groups change by unanimous agreement.** There are no owners. A change is proposed like a pull request
+  and takes effect when everyone it asks has approved: every member and everyone it would add. Anyone may
+  leave. This is the first consensus rule; a different one can replace `State.agreed` later.
+- **Reading through the socket is an administrator's policy.** A Datalog program over the asker, their
+  groups and the scopes, which can only narrow the rule. With none, only public pages.

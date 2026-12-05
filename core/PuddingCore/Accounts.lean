@@ -15,6 +15,15 @@ through `Current` (below). -/
 namespace Pudding.Auth
 open Lean PuddingDB PuddingDB.Log PuddingDB.Repo
 
+/-- Names that are paths of the site itself, so no user, group or global page may take them. -/
+def reservedNames : List String :=
+  ["account", "accounts", "api", "editor", "_pudding", "static", "assets", "admin", "groups", "group", "users",
+   "user", "login", "logout", "register", "settings", "notes", "index", "dist", "help", "about-pudding"]
+
+def validName (name : String) : Bool :=
+  !name.isEmpty && name.length ≤ 64 && name.toList.all (fun c => ('a' ≤ c && c ≤ 'z') || c.isDigit || c == '-' || c == '_') &&
+    !reservedNames.contains name
+
 inductive Role where
   | reader | editor | admin
   deriving BEq, ToJson, FromJson, Encode, Decode
@@ -47,12 +56,38 @@ structure Session where
 would let someone use a session. -/
 def sessionKey (id : String) : String := History.hexId (Merkle.sha256 id.toUTF8)
 
-/-- A group of users with its own namespace for published pages. Owners manage the members. -/
+/-- A group of users with its own namespace for published pages. Nobody manages it: its members change
+only when everyone affected agrees to a `Proposal`, and anyone may leave. -/
 structure Group where
   name : String
-  owners : Array String
   members : Array String
   deriving BEq, ToJson, FromJson, Inhabited, Encode, Decode
+
+/-- A group as it was kept when it had owners, who are now ordinary members. -/
+def decodeGroup (v : Value) : Except String Group :=
+  match (decode v : Except String Group), v with
+  | .ok g, _ => .ok g
+  | .error e, .ctor "Pudding.Auth.Group.mk" args =>
+    match args.find? (·.1 == "name"), args.find? (·.1 == "members") with
+    | some (_, name), some (_, members) => return ⟨← decode name, ← decode members⟩
+    | _, _ => .error e
+  | .error e, _ => .error e
+
+/-- One change to a group's members, by user ID. -/
+inductive GroupStep where
+  | add (user : String)
+  | remove (user : String)
+  deriving BEq, Inhabited, ToJson, FromJson, Encode, Decode
+
+/-- A proposed change to a group, like a pull request. It takes effect when everyone it asks has approved:
+every enabled member, and everyone it would add (`State.approvers`). -/
+structure Proposal where
+  id : String
+  group : String
+  author : String
+  steps : Array GroupStep
+  approvals : Array String
+  deriving BEq, Inhabited, ToJson, FromJson, Encode, Decode
 
 /-- What a grant leaves of its user's rights at the database socket: the scopes it may read and write, and
 the operations it may ask for. `none` leaves all of them. A grant never adds to what the account may do. -/
@@ -94,6 +129,10 @@ structure State where
   groups : Array Group := #[]
   sessions : Array Session := #[]
   grants : Array Grant := #[]
+  proposals : Array Proposal := #[]
+  /-- What people other than administrators may read through the database socket, as a Datalog program
+  in JSON (`ReadPolicy`); none, only the public scope. -/
+  readPolicy : Option String := none
   failures : Array Int := #[]
   registrations : Array Int := #[]
   deriving ToJson, FromJson
@@ -103,7 +142,8 @@ taken for an ordinary session with all of its account's rights. -/
 def State.prune (s : Pudding.Auth.State) : Pudding.Auth.State :=
   let live := liveGrants s.sessions s.grants
   { s with grants := live,
-           sessions := s.sessions.filter fun v => !s.grants.any (·.id == v.id) || live.any (·.id == v.id) }
+           sessions := s.sessions.filter fun v => !s.grants.any (·.id == v.id) || live.any (·.id == v.id),
+           proposals := s.proposals.filter fun p => s.groups.any (·.name == p.group) }
 
 def dir (root : System.FilePath) := root / ".pudding" / "auth"
 def accountsPath (root : System.FilePath) := dir root / "accounts.pudding"
@@ -138,6 +178,14 @@ def groupsScope := "groups"
 def sessionsScope := "sessions"
 def limitsScope := "limits"
 def grantsScope := "grants"
+def proposalsScope := "proposals"
+def policiesScope := "policies"
+
+private def decodeWith (dec : Value → Except String α) (what : String) (pointers : Array (String × Repo.Target)) :
+    IO (Array α) :=
+  pointers.mapM fun (name, t) => match dec t.value with
+    | .ok x => pure x
+    | .error e => throw (IO.userError s!"damaged accounts: {what} {name}: {e}")
 
 private def decodeAll [Decode α] (what : String) (pointers : Array (String × Repo.Target)) : IO (Array α) :=
   pointers.mapM fun (name, t) => match (decode t.value : Except String α) with
@@ -176,7 +224,13 @@ def load (root : System.FilePath) : IO State := do
   return {
     -- An account without a verifier cannot sign in: no password derives to an empty digest.
     accounts := users.map fun u => ⟨u, (verifiers.get? u.id).getD ⟨"", ""⟩⟩
-    groups := ← decodeAll "group" (← Repo.pointers log commit groupsScope)
+    groups := ← decodeWith decodeGroup "group" (← Repo.pointers log commit groupsScope)
+    proposals := ← decodeAll "proposal" (← Repo.pointers log commit proposalsScope)
+    readPolicy := ← do
+      let some t ← Repo.pointer? log commit policiesScope "socket-read" | pure none
+      match t.value with
+      | .str text => pure (some text)
+      | _ => throw (IO.userError "damaged accounts: the socket's read policy")
     sessions := ← decodeAll "session" (← Repo.pointers log commit sessionsScope)
     grants := ← decodeAll "grant" (← Repo.pointers log commit grantsScope)
     failures := ← limit "failures"
@@ -219,7 +273,9 @@ def save (root : System.FilePath) (s : State) (author what : String) : IO Unit :
     movesTo groupsScope (← now groupsScope) (s.groups.map fun g => (g.name, encode g)) ++
     movesTo sessionsScope (← now sessionsScope) (s.sessions.map fun v => (v.id, encode v)) ++
     movesTo limitsScope (← now limitsScope) #[("failures", encode s.failures), ("registrations", encode s.registrations)] ++
-    movesTo grantsScope (← now grantsScope) (s.grants.map fun g => (g.id, encode g))
+    movesTo grantsScope (← now grantsScope) (s.grants.map fun g => (g.id, encode g)) ++
+    movesTo proposalsScope (← now proposalsScope) (s.proposals.map fun p => (p.id, encode p)) ++
+    movesTo policiesScope (← now policiesScope) ((s.readPolicy.map fun t => ("socket-read", Value.str t)).toArray)
   if moves.isEmpty then return
   discard <| Repo.commit log author what #[] moves (head.map (·.link))
 
@@ -270,6 +326,24 @@ def State.namespaces (s : State) (user : User) : Array String :=
 def State.user? (s : State) (id : String) : Option User :=
   ((s.accounts.find? (·.user.id == id)).map (·.user)).filter (·.enabled)
 
+/-! ### Groups change by agreement -/
+
+/-- Who must approve a proposal: every enabled member of the group as it is now, and everyone it would
+add. A member who joins while a proposal is open must approve it too. -/
+def State.approvers (s : State) (p : Proposal) : Array String :=
+  let members := ((s.groups.find? (·.name == p.group)).map (·.members)).getD #[]
+  let added := p.steps.filterMap fun | .add u => some u | .remove _ => none
+  ((members ++ added).filter (s.user? · |>.isSome)).toList.eraseDups.toArray
+
+/-- Whether everyone it asks has approved. -/
+def State.agreed (s : State) (p : Proposal) : Bool := (s.approvers p).all p.approvals.contains
+
+/-- A group after a proposal's steps, in order. -/
+def Group.after (g : Group) (steps : Array GroupStep) : Group :=
+  steps.foldl (init := g) fun g step => match step with
+    | .add u => if g.members.contains u then g else { g with members := g.members.push u }
+    | .remove u => { g with members := g.members.filter (· != u) }
+
 /-- Whether a user may open a notebook. A notebook named `SPACE/NAME` belongs to a user's or group's
 namespace, and only that user, the group's members and administrators may open it. Any other notebook is
 the whole site's. -/
@@ -278,6 +352,135 @@ def State.mayOpen (s : State) (id notebook : String) : Bool :=
   | some _, [_] => true
   | some u, [space, _] => u.role == .admin || (s.namespaces u).contains space
   | _, _ => false
+
+/-! ### Places
+
+Every right to read or write is decided for a place, by one rule, whichever way the request arrives: the
+site and the database socket both ask `State.mayWrite` and `State.mayRead` about places, so they cannot
+disagree about who may do what. -/
+
+/-- `s` without the prefix `pre`, if it has it. Written over characters, so that it can be reasoned about. -/
+def after? (pre s : String) : Option String :=
+  go pre.toList s.toList
+where
+  go : List Char → List Char → Option String
+    | [], rest => some (String.ofList rest)
+    | _ :: _, [] => none
+    | p :: ps, c :: cs => if p == c then go ps cs else none
+
+theorem after_append (pre s : String) : after? pre (pre ++ s) = some s := by
+  unfold after?
+  rw [String.toList_append]
+  generalize pre.toList = l
+  induction l with
+  | nil => simp [after?.go]
+  | cons p ps ih => simp [after?.go, ih]
+
+/-- The namespace of a page's address: the part before the first `/`, or "" for the site's own. -/
+def spaceOf (path : String) : String :=
+  match path.splitOn "/" with
+  | [_] => ""
+  | space :: _ => space
+  | [] => ""
+
+def validId (s : String) : Bool :=
+  !s.isEmpty && s.length ≤ 64 && s.all fun c => c.isAlphanum || c == '-' || c == '_'
+
+/-- A notebook's name: `NAME` for the whole site's, or `SPACE/NAME` in a user's or group's namespace. -/
+def validNotebook (s : String) : Bool :=
+  match s.splitOn "/" with
+  | [name] => validId name
+  | [space, name] => validName space && validId name
+  | _ => false
+
+/-- The scope that holds a notebook, and the pointer that holds one of its rows. Everything else in a
+notebook's scope, such as who has approved sharing it, is its sharing protocol's. -/
+def notebookScope (notebook : String) : String := "notes/" ++ notebook
+def rowPointer (id : String) : String := "row/" ++ id
+
+/-- Where a change lands: a scope, and the pointer it moves, if it moves one rather than changing the
+scope's members. -/
+structure Place where
+  scope : String
+  name : Option String := none
+  deriving BEq, Repr
+
+/-- Who may write a place. -/
+inductive Writers where
+  /-- Pages in a namespace: its user, a group's members, or for "", the site's own addresses,
+  administrators. -/
+  | space (name : String)
+  /-- A notebook's rows: editors who may open it. -/
+  | notebook (name : String)
+  /-- State that only Pudding's own agreement code changes, such as who has approved sharing a notebook.
+  Nobody writes it directly, through the site or the socket. -/
+  | protocol
+  /-- Everything else: administrators. -/
+  | site
+  deriving BEq, Repr
+
+def writersOf (p : Place) : Writers :=
+  match after? "notes/" p.scope with
+  | some notebook =>
+    if !validNotebook notebook then .site
+    else match p.name.bind (after? "row/") with
+      | some _ => .notebook notebook
+      | none => .protocol
+  | none =>
+    if p.scope == publicScope then
+      match p.name with
+      | some path => .space (spaceOf path)
+      | none => .site
+    else .site
+
+/-- Who may read a scope. -/
+inductive Readers where
+  | everyone
+  | notebook (name : String)
+  | site
+  deriving BEq, Repr
+
+def readersOf (scope : String) : Readers :=
+  match after? "notes/" scope with
+  | some notebook => if validNotebook notebook then .notebook notebook else .site
+  | none => if scope == publicScope then .everyone else .site
+
+def State.writes (s : State) (id : String) : Writers → Bool
+  | .space space => (s.user? id).any fun u => (s.namespaces u).contains space
+  | .notebook notebook => (s.user? id).any (·.role != .reader) && s.mayOpen id notebook
+  | .protocol => false
+  | .site => (s.user? id).any (·.role == .admin)
+
+def State.reads (s : State) (id : String) : Readers → Bool
+  | .everyone => true
+  | .notebook notebook => s.mayOpen id notebook
+  | .site => (s.user? id).any (·.role == .admin)
+
+/-- The one rule for writing. -/
+def State.mayWrite (s : State) (id : String) (p : Place) : Bool := s.writes id (writersOf p)
+/-- The one rule for reading. -/
+def State.mayRead (s : State) (id scope : String) : Bool := s.reads id (readersOf scope)
+
+private theorem public_not_notes : after? "notes/" publicScope = none := by
+  simp [publicScope, after?, after?.go]
+
+/-- Publishing a page at `path` is writing its pointer in the public scope. -/
+theorem writersOf_page (path : String) : writersOf ⟨publicScope, some path⟩ = .space (spaceOf path) := by
+  simp [writersOf, public_not_notes]
+
+/-- A notebook's row is its editors'. -/
+theorem writersOf_row (notebook id : String) (valid : validNotebook notebook = true) :
+    writersOf ⟨notebookScope notebook, some (rowPointer id)⟩ = .notebook notebook := by
+  simp [writersOf, notebookScope, rowPointer, after_append, valid]
+
+/-- Anything else in a notebook's scope is its protocol's: nobody may write it directly. -/
+theorem writersOf_meta (notebook name : String) (valid : validNotebook notebook = true)
+    (h : after? "row/" name = none) : writersOf ⟨notebookScope notebook, some name⟩ = .protocol := by
+  simp [writersOf, notebookScope, after_append, valid, h]
+
+theorem readersOf_notebook (notebook : String) (valid : validNotebook notebook = true) :
+    readersOf (notebookScope notebook) = .notebook notebook := by
+  simp [readersOf, notebookScope, after_append, valid]
 
 
 /-! ### Permissions
@@ -306,6 +509,10 @@ section
 variable {σ : Type} (c : Current σ)
 
 def Current.users : Array User := c.state.accounts.map (·.user)
+/-- An enabled account. -/
+def Current.user? (id : String) : Option User := c.state.user? id
+/-- The socket's read policy for people other than administrators (`ReadPolicy`). -/
+def Current.readPolicy : Option String := c.state.readPolicy
 def Current.groups : Array Group := c.state.groups
 def Current.loginOf (id : String) : String := ((c.state.accounts.find? (·.user.id == id)).map (·.user.login)).getD "?"
 /-- Whether a name is a user's or a group's, and so their namespace. -/
@@ -315,10 +522,11 @@ def Current.namespaces (user : User) : Array String := c.state.namespaces user
 
 def Current.mayEdit (id : String) : Bool := (c.state.user? id).any (·.role != .reader)
 def Current.isAdmin (id : String) : Bool := (c.state.user? id).any (·.role == .admin)
-def Current.mayOpen (id notebook : String) : Bool := c.state.mayOpen id notebook
-def Current.mayPublish (id space : String) : Bool := (c.state.user? id).any fun u => (c.state.namespaces u).contains space
-/-- Editing a notebook needs both an editor's role and the right to open it. -/
-def Current.mayWrite (id notebook : String) : Bool := c.mayEdit id && c.mayOpen id notebook
+def Current.mayOpen (id notebook : String) : Bool := c.state.reads id (.notebook notebook)
+/-- Publishing in a namespace is writing pointers in the public scope under it (`writersOf_page`). -/
+def Current.mayPublish (id space : String) : Bool := c.state.writes id (.space space)
+/-- Editing a notebook is writing its rows (`writersOf_row`): an editor's role and the right to open it. -/
+def Current.mayWrite (id notebook : String) : Bool := c.state.writes id (.notebook notebook)
 end
 
 /-- Permission to put pages in a namespace and take them down. -/
@@ -351,28 +559,32 @@ end
 A request to the database socket carries a token. Its authority is what the account may do now, narrowed
 by the token's grant, if it is one. -/
 
+/-- Every place a transaction changes: each scope whose members it changes, and each pointer it moves. -/
+def placesOf (tx : PuddingDB.History.Transaction) : List Place :=
+  (tx.changes.toList.map (fun (c : Repo.Change) => ({ scope := c.scope } : Place)) ++
+    (tx.moves.getD #[]).toList.map fun (m : Repo.Move) => ({ scope := m.scope, name := some m.name } : Place)).eraseDups
+
 section
 variable {σ : Type} (c : Current σ)
-/-- Whether an account may read a scope: administrators every scope, others the public one. -/
-def Current.mayRead (id scope : String) : Bool :=
-  (c.state.user? id).any fun u => u.role == .admin || scope == publicScope
-/-- What a request may read: what the account may read, narrowed by its grant. -/
-def Current.visible (id : String) (limits : Limits) (scope : String) : Bool :=
-  c.mayRead id scope && Limits.allows limits.read scope
-/-- Whether a request may commit to each of these scopes. -/
-def Current.mayCommit (id : String) (limits : Limits) (scopes : List String) : Bool :=
-  c.isAdmin id && scopes.all (Limits.allows limits.write)
+/-- What a request may read: what the account may read by the one rule, narrowed by the socket's read
+policy (`allowed`) and by its grant. -/
+def Current.visible (id : String) (limits : Limits) (allowed : String → Bool) (scope : String) : Bool :=
+  c.state.mayRead id scope && (c.isAdmin id || allowed scope) && Limits.allows limits.read scope
+/-- Whether a request may make a change that lands in exactly these places: the one rule allows each, and
+so does its grant. A change must land somewhere. -/
+def Current.mayCommit (id : String) (limits : Limits) (places : List Place) : Bool :=
+  !places.isEmpty && places.all fun p => c.state.mayWrite id p && Limits.allows limits.write p.scope
 end
 
-/-- Permission to commit to exactly these scopes through the socket. -/
-structure CommitTo {σ : Type} (c : Current σ) (scopes : List String) where
+/-- Permission to make a change that lands in exactly these places, through the socket. -/
+structure CommitTo {σ : Type} (c : Current σ) (places : List Place) where
   user : String
   limits : Limits
-  allowed : c.mayCommit user limits scopes = true
+  allowed : c.mayCommit user limits places = true
 
-def Current.commitTo? {σ : Type} (c : Current σ) (user : String) (limits : Limits) (scopes : List String) :
-    Option (CommitTo c scopes) :=
-  if h : c.mayCommit user limits scopes then some ⟨user, limits, h⟩ else none
+def Current.commitTo? {σ : Type} (c : Current σ) (user : String) (limits : Limits) (places : List Place) :
+    Option (CommitTo c places) :=
+  if h : c.mayCommit user limits places then some ⟨user, limits, h⟩ else none
 
 /-- Whoever runs the `pudding` command on the site's files. They can change the files directly, so they
 need no account. Only the command line and the tests make one; `capabilityTests` checks that. -/

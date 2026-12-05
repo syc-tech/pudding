@@ -134,8 +134,9 @@ def accountTests (root : System.FilePath) (adaId boToken : String) : IO Unit := 
     let some commit := next | break
     said := said.push commit.message
     next ← commit.previous.mapM (PuddingDB.Repo.getCommit log)
-  for line in ["Added ada as an editor", "bo signed in", "bo made the group club", "bo added ada to club",
-      "bo removed ada from club"] do
+  for line in ["Added ada as an editor", "bo signed in", "bo made the group club",
+      "bo proposed adding ada in club",
+      "ada approved adding ada in club, so club changed by adding ada, as bo and ada agreed", "ada left club"] do
     check (said.contains line) s!"the accounts' history says: {line}"
   check ((← Auth.login root "bo" "not the password at all") matches .denied) "a wrong password"
   check (← PuddingDB.Repo.head? log).isSome "reopened"
@@ -193,6 +194,113 @@ def accountTests (root : System.FilePath) (adaId boToken : String) : IO Unit := 
       | _ => false
     check signedIn "passwords still work"
     check ((← Auth.migrate old) == none) "a second migration does nothing"
+
+private def principal (root : System.FilePath) (login : String) : IO Auth.Principal := do
+  let .success _ token ← Auth.login root login "a long enough password" | throw (IO.userError s!"{login} signs in")
+  let some p ← Auth.authenticate root token | throw (IO.userError s!"{login} is signed in")
+  return p
+
+private def membersOf (root : System.FilePath) (group : String) : IO (List String) := do
+  let some g := (← Auth.groups root).find? (·.name == group) | return []
+  g.members.toList.mapM (Auth.loginOf root)
+
+/-- Groups change only when everyone affected agrees. -/
+def groupTests (root : System.FilePath) : IO Unit := do
+  for login in ["gm1", "gm2", "gm3", "gm4"] do discard <| Auth.addUser root login .reader "a long enough password"
+  let a ← principal root "gm1"
+  let b ← principal root "gm2"
+  let c ← principal root "gm3"
+  let d ← principal root "gm4"
+  check ((← Auth.createGroup root a "band").isOk) "a group of one"
+  -- With one member, adding someone needs only the one added.
+  check ((← Auth.propose root a "band" #[(true, "gm2")]) matches .ok false) "gm1 proposes gm2"
+  let pending := fun (group : String) => do
+    let some (p, _, waiting) := (← Auth.openProposals root).find? (·.1.group == group) | throw (IO.userError "no proposal")
+    let logins ← waiting.toList.mapM (Auth.loginOf root)
+    return (p, logins)
+  let (p1, waiting) ← pending "band"
+  check (waiting == ["gm2"]) s!"it waits only for gm2: {waiting}"
+  check ((← Auth.approve root c p1.id) matches .error _) "someone it does not ask cannot approve"
+  check ((← Auth.approve root b p1.id) matches .ok (some _)) "gm2 agrees"
+  check ((← membersOf root "band") == ["gm1", "gm2"]) "gm2 is in"
+  -- Someone outside may ask to join; every member must agree, and the asker already has.
+  check ((← Auth.propose root c "band" #[(false, "gm1")]) matches .error _) "an outsider cannot propose removing anyone"
+  check ((← Auth.propose root c "band" #[(true, "gm3")]) matches .ok false) "gm3 asks to join"
+  let (p2, waiting) ← pending "band"
+  check (waiting == ["gm1", "gm2"]) s!"both members must agree: {waiting}"
+  check ((← Auth.approve root a p2.id) matches .ok none) "one approval is not enough"
+  -- Someone who joins while a proposal is open must agree to it too.
+  check ((← Auth.propose root b "band" #[(true, "gm4")]) matches .ok false) "gm2 proposes gm4"
+  let some (p3, _, _) := (← Auth.openProposals root).find? fun (p, _, _) => p.steps == #[.add d.user.id]
+    | throw (IO.userError "gm4's proposal")
+  discard <| Auth.approve root a p3.id
+  check ((← Auth.approve root d p3.id) matches .ok (some _)) "gm4 joins"
+  let (_, waiting) ← pending "band"
+  check (waiting == ["gm2", "gm4"]) s!"gm4 is now asked about gm3 too: {waiting}"
+  check ((← Auth.decline root d p2.id).isOk) "gm4 declines"
+  check ((← Auth.openProposals root).all (·.1.id != p2.id)) "a decline closes it"
+  check (!(← membersOf root "band").contains "gm3") "so gm3 is not in"
+  -- Removing someone needs everyone, including them; leaving needs no one.
+  check ((← Auth.propose root a "band" #[(false, "gm4")]) matches .ok false) "gm1 proposes removing gm4"
+  let (p4, waiting) ← pending "band"
+  check (waiting.contains "gm4") "the one removed is asked"
+  discard <| Auth.approve root b p4.id
+  check ((← membersOf root "band").contains "gm4") "still in until everyone agrees"
+  check ((← Auth.leave root d "band").isOk) "gm4 leaves"
+  check ((← membersOf root "band") == ["gm1", "gm2"]) "gone at once"
+  -- An administrator has no say over a group they are not in.
+  let admin ← principal root "root-admin"
+  check ((← Auth.propose root admin "band" #[(true, "gm3")]) matches .error _) "an administrator cannot add anyone..."
+  check ((← Auth.propose root admin "band" #[(true, "root-admin")]) matches .ok false) "...only ask to join"
+  check ((← Auth.propose root admin "band" #[(false, "gm1")]) matches .error _) "...and cannot remove anyone"
+  -- Groups kept with owners are read as plain members.
+  let old := PuddingDB.Value.make "Pudding.Auth.Group.mk"
+    #[("name", .str "old"), ("owners", .seq #[.str "x"]), ("members", .seq #[.str "x", .str "y"])]
+  check (match Auth.decodeGroup old with | .ok g => g == ⟨"old", #["x", "y"]⟩ | .error _ => false) "an old group's owners become members"
+
+/-- One rule decides every write and read, through the site or the socket. -/
+def placeTests (root : System.FilePath) : IO Unit := do
+  let w := fun scope name => Auth.writersOf ⟨scope, name⟩
+  check (w "public" (some "ada/x.html") == .space "ada" && w "public" (some "about.html") == .space "") "pages"
+  check (w "public" none == .site) "the public scope's members are the site's"
+  check (w "notes/ada/n" (some "row/r1") == .notebook "ada/n" && w "notes/ideas" (some "row/a") == .notebook "ideas") "rows"
+  check (w "notes/ada/n" (some "meta/proposal") == .protocol && w "notes/ada/n" none == .protocol) "sharing state"
+  check (w "notes/a/b/c" (some "row/x") == .site && w "files" (some "x") == .site && w "rules" none == .site) "the rest"
+  check (Auth.readersOf "public" == .everyone && Auth.readersOf "notes/ada/n" == .notebook "ada/n" && Auth.readersOf "data" == .site) "readers"
+  let ada ← principal root "ada"
+  let admin ← principal root "root-admin"
+  let gm1 ← principal root "gm1"
+  let may := fun (p : Auth.Principal) (place : Auth.Place) =>
+    Auth.reading root fun _ c => pure (c.mayCommit p.user.id {} [place])
+  check (← may ada ⟨"notes/ada/n", some "row/1"⟩) "Ada writes her notebook's rows"
+  check (!(← may ada ⟨"notes/ada/n", some "meta/proposal"⟩)) "but nobody writes its approvals directly"
+  check (!(← may admin ⟨"notes/ada/n", some "meta/proposal"⟩)) "not even an administrator"
+  check (← may gm1 ⟨"public", some "gm1/page.html"⟩) "a reader writes pages in her own namespace"
+  check (!(← may gm1 ⟨"notes/gm1/n", some "row/1"⟩)) "but not notebook rows"
+  -- The site and the socket agree: an administrator writes neither into Ada's namespace.
+  check (!(← may admin ⟨"public", some "ada/x.html"⟩)) "the socket refuses an administrator /ada"
+  check (← Auth.reading root fun _ c => pure (c.publish? admin.user.id "ada").isNone) "and so does the site"
+  check (← may admin ⟨"public", some "about.html"⟩) "the site's own addresses are administrators'"
+  check (!(← Auth.reading root fun _ c => pure (c.mayCommit admin.user.id {} []))) "a change must land somewhere"
+  -- The socket's read policy narrows the rule, and administrators set it.
+  let scopes := #["public", "notes/ada/n", "notes/club/plans", "notes/ideas", "data"]
+  let readable := fun (p : Auth.Principal) => Auth.reading root fun _ c => do
+    let allowed ← Auth.ReadPolicy.allowed c p.user.id scopes
+    return scopes.filter (c.visible p.user.id {} allowed)
+  check ((← readable ada) == #["public"]) "with no policy, only public pages"
+  check ((← readable admin) == scopes) "administrators read everything"
+  let own := "{\"sources\":[{\"relation\":\"asker\",\"type\":\"Asker\",\"fields\":[\".login\"]}," ++
+    "{\"relation\":\"scope\",\"type\":\"Scope\",\"fields\":[\".name\",\".space\"]}]," ++
+    "\"rules\":[{\"head\":{\"relation\":\"ok\",\"terms\":[\"$s\"]},\"body\":[{\"relation\":\"asker\",\"terms\":[\"$l\"]},{\"relation\":\"scope\",\"terms\":[\"$s\",\"$l\"]}]}," ++
+    "{\"head\":{\"relation\":\"ok\",\"terms\":[\"public\"]},\"body\":[]}," ++
+    "{\"head\":{\"relation\":\"ok\",\"terms\":[\"$s\"]},\"body\":[{\"relation\":\"scope\",\"terms\":[\"$s\",\"\"]}]}],\"output\":\"ok\"}"
+  check ((← Auth.setReadPolicy root "ada" (some own) (admin := some ada.user.id)) matches .error _) "only administrators set it"
+  check ((← Auth.setReadPolicy root "root-admin" (some "{\"rules\":[]}") (admin := some admin.user.id)) matches .error _) "a broken policy is refused"
+  check ((← Auth.setReadPolicy root "root-admin" (some own) (admin := some admin.user.id)).isOk) "set"
+  check ((← readable ada) == #["public", "notes/ada/n", "notes/ideas"]) s!"her own notebooks and the site's: {← readable ada}"
+  check ((← readable gm1) == #["public", "notes/ideas"]) "the policy said data, but the rule keeps it for administrators"
+  check ((← Auth.setReadPolicy root "local:user" none).isOk) "reset"
+  check ((← readable ada) == #["public"]) "back to public pages"
 
 def main : IO Unit := IO.FS.withTempDir fun root => do
   textCases (root / "text-cases.json")
@@ -307,7 +415,12 @@ def main : IO Unit := IO.FS.withTempDir fun root => do
   check ((← Auth.createGroup root boP "ada").isOk == false) "groups and users share names"
   let (_, problem) ← shareAs root room ada.id (.propose "club" "notes" "")
   check problem.isSome "Ada is not in the club yet"
-  check ((← Auth.changeGroup root boP "club" (.add "ada")).isOk) "Bo adds Ada"
+  let .success _ adaToken ← Auth.login root "ada" "a long enough password" | throw (IO.userError "login")
+  let some adaP ← Auth.authenticate root adaToken | throw (IO.userError "auth")
+  check ((← Auth.propose root boP "club" #[(true, "ada")]) matches .ok false) "Bo proposes adding Ada"
+  check ((← Auth.groups root).any fun g => g.name == "club" && !g.members.contains ada.id) "not until Ada agrees"
+  let some (asked, _, _) := (← Auth.openProposals root).find? (·.1.group == "club") | throw (IO.userError "open")
+  check ((← Auth.approve root adaP asked.id) matches .ok (some _)) "Ada agrees, and joins"
   let (r4, problem) ← shareAs root room ada.id (.propose "club" "notes" "intro")
   check problem.isNone s!"Ada can now publish to /club: {problem}"
   -- An administrator can publish to the site's own addresses, but not over a user's or group's namespace.
@@ -347,7 +460,7 @@ def main : IO Unit := IO.FS.withTempDir fun root => do
   let (c1, problem) ← shareAs root club bo.id (.propose "club" "plans" "")
   club := c1
   check (problem.isNone && club.proposal.isSome) s!"Bo proposes: {problem}"
-  check ((← Auth.changeGroup root boP "club" (.remove "ada")).isOk) "Ada leaves the club"
+  check ((← Auth.leave root adaP "club").isOk) "Ada leaves the club"
   let (c2, problem) ← shareAs root club bo.id .approve
   club := c2
   check problem.isNone s!"approve: {problem}"
@@ -389,4 +502,6 @@ def main : IO Unit := IO.FS.withTempDir fun root => do
   check (← Room.load root "ideas").rows.isEmpty "removed in the database too"
   check (← Room.load root "ideas").published.isEmpty "what the notebook published is saved"
   accountTests root ada.id boToken
+  groupTests root
+  placeTests root
   IO.println "room tests passed"

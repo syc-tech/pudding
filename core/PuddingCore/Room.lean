@@ -17,18 +17,11 @@ kept. Changed rows are saved together, after a pause in editing or at least ever
 namespace Pudding.Room
 open PuddingDB PuddingDB.History PuddingDB.Repo
 
-def scopeOf (notebook : String) : String := "notes/" ++ notebook
-def pointerOf (id : String) : String := "row/" ++ id
+def scopeOf (notebook : String) : String := Auth.notebookScope notebook
+def pointerOf (id : String) : String := Auth.rowPointer id
+def validId (s : String) : Bool := Auth.validId s
 
-def validId (s : String) : Bool :=
-  !s.isEmpty && s.length ≤ 64 && s.all fun c => c.isAlphanum || c == '-' || c == '_'
-
-/-- A notebook's name: `NAME` for the whole site's, or `SPACE/NAME` in a user's or group's namespace. -/
-def validNotebook (s : String) : Bool :=
-  match s.splitOn "/" with
-  | [name] => validId name
-  | [space, name] => Auth.validName space && validId name
-  | _ => false
+def validNotebook (s : String) : Bool := Auth.validNotebook s
 
 /-- The namespace a notebook belongs to, or "" for the whole site's. -/
 def notebookSpace (s : String) : String :=
@@ -175,12 +168,7 @@ private def refused (path : String) : Rejection → String
   | .conflict .. => s!"Someone else changed /{(path.dropEnd 5).toString} at the same moment. Look at it again, then try again."
   | e => s!"{repr e}"
 
-/-- The namespace of a page's address: the part before the first `/`, or "" for the global one. -/
-def spaceOf (path : String) : String :=
-  match path.splitOn "/" with
-  | [_] => ""
-  | space :: _ => space
-  | [] => ""
+def spaceOf (path : String) : String := Auth.spaceOf path
 
 private def move (root : System.FilePath) (author : String) (head : Version) (path what : String)
     (target : Option Target) : IO (Except String String) := do

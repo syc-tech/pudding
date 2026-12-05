@@ -126,30 +126,59 @@ private def registerPage (next : String) (error : Option Auth.RegistrationError 
   "<button class=\"primary\">Create account</button></form>" ++
   s!"<p class=\"switch\">Already have an account? <a href=\"/account?next={encodeNext next}\">Sign in</a></p>"
 
-/-- A group, with its members; owners can change it. -/
-private def groupCard (root : System.FilePath) (actor : Auth.Principal) (g : Auth.Group) : IO String := do
-  let owner := g.owners.contains actor.user.id || actor.user.role == .admin
+/-- A form that posts one action, as a small button. -/
+private def actionButton (action label : String) (fields : List (String × String) := []) (cls := "link") : String :=
+  s!"<form class=\"inline\" method=\"post\" action=\"{action}\">" ++
+  String.join (fields.map fun (k, v) => s!"<input type=\"hidden\" name=\"{k}\" value=\"{escHtml v}\">") ++
+  s!"<button class=\"{cls}\">{label}</button></form>"
+
+/-- An open proposal: what it would change, who has yet to agree, and what this person can do about it. -/
+private def proposalItem (root : System.FilePath) (actor : Auth.Principal)
+    (p : Auth.Proposal) (asks waiting : Array String) : IO String := do
+  let author ← Auth.loginOf root p.author
+  let change ← Auth.describeChange root p.steps
+  let mut waitingFor := #[]
+  for id in waiting do waitingFor := waitingFor.push (← Auth.loginOf root id)
+  let status := if waiting.isEmpty then "" else s!" Waiting for {escHtml (", ".intercalate waitingFor.toList)}."
+  let me := actor.user.id
+  let act := s!"/account/proposals/{p.id}"
+  let actions :=
+    (if waiting.contains me then actionButton act "Approve" [("action", "approve")] ++ actionButton act "Decline" [("action", "decline")]
+     else if p.author == me then actionButton act "Withdraw" [("action", "decline")]
+     else if asks.contains me then "<span class=\"role\">You approved</span>" else "")
+  return s!"<li><span>{escHtml author} proposed {escHtml change} in {escHtml p.group}.{status}</span><span class=\"actions\">{actions}</span></li>"
+
+/-- A group, with its members and its open proposals. Any member may propose a change; it takes effect when
+everyone it asks has approved. Anyone may leave. -/
+private def groupCard (root : System.FilePath) (actor : Auth.Principal) (g : Auth.Group)
+    (proposals : Array (Auth.Proposal × Array String × Array String)) : IO String := do
+  let url := s!"/account/groups/{g.name}"
   let mut people := ""
   for id in g.members do
-    let login := escHtml (← Auth.loginOf root id)
-    let tag := if g.owners.contains id then " <span class=\"role\">Owner</span>" else ""
-    let actions := if !owner then "" else
-      (if g.owners.contains id then "" else
-        s!"<button name=\"action\" value=\"owner\" class=\"link\" form=\"g-{g.name}-{login}\">Make owner</button>") ++
-      s!"<button name=\"action\" value=\"remove\" class=\"link\" form=\"g-{g.name}-{login}\">Remove</button>" ++
-      s!"<form id=\"g-{g.name}-{login}\" method=\"post\" action=\"/account/groups/{g.name}\" hidden><input type=\"hidden\" name=\"login\" value=\"{login}\"></form>"
-    people := people ++ s!"<li><span>{login}{tag}</span><span class=\"actions\">{actions}</span></li>"
-  let add := if !owner then "" else
-    s!"<form class=\"inline\" method=\"post\" action=\"/account/groups/{g.name}\"><input type=\"hidden\" name=\"action\" value=\"add\">" ++
-    "<input name=\"login\" placeholder=\"login\" aria-label=\"Login to add\" autocapitalize=\"none\" required><button class=\"secondary\">Add</button></form>"
-  return s!"<section class=\"group\"><h3>{escHtml g.name} <a class=\"space\" href=\"/{escHtml g.name}\">/{escHtml g.name}</a></h3><ul class=\"people\">{people}</ul>{add}</section>"
+    let login ← Auth.loginOf root id
+    let actions := if id == actor.user.id then actionButton url "Leave" [("action", "leave")]
+      else actionButton url "Propose removing" [("action", "remove"), ("login", login)]
+    people := people ++ s!"<li><span>{escHtml login}</span><span class=\"actions\">{actions}</span></li>"
+  let mut open_ := ""
+  for (p, asks, waiting) in proposals.filter (·.1.group == g.name) do
+    open_ := open_ ++ (← proposalItem root actor p asks waiting)
+  let openList := if open_.isEmpty then "" else s!"<h4>Proposed</h4><ul class=\"people\">{open_}</ul>"
+  let add := s!"<form class=\"inline\" method=\"post\" action=\"{url}\"><input type=\"hidden\" name=\"action\" value=\"add\">" ++
+    "<input name=\"login\" placeholder=\"login\" aria-label=\"Login to propose adding\" autocapitalize=\"none\" required><button class=\"secondary\">Propose adding</button></form>"
+  return s!"<section class=\"group\"><h3>{escHtml g.name} <a class=\"space\" href=\"/{escHtml g.name}\">/{escHtml g.name}</a></h3><ul class=\"people\">{people}</ul>{openList}{add}</section>"
 
 private def accountPage (root : System.FilePath) (actor : Auth.Principal) (flash : Option (String × String) := none) : IO String := do
   let login := escHtml actor.user.login
   let role := match actor.user.role with | .admin => "Administrator" | .editor => "Editor" | .reader => "Reader"
   let mine := (← Auth.groups root).filter (·.members.contains actor.user.id)
+  let proposals ← Auth.openProposals root
   let mut cards := ""
-  for g in mine do cards := cards ++ (← groupCard root actor g)
+  for g in mine do cards := cards ++ (← groupCard root actor g proposals)
+  -- Proposals about groups this person is not in: asking them to join, or their own request to.
+  let mut asked := ""
+  for (p, asks, waiting) in proposals.filter fun (p, asks, _) =>
+      !mine.any (·.name == p.group) && (asks.contains actor.user.id || p.author == actor.user.id) do
+    asked := asked ++ (← proposalItem root actor p asks waiting)
   -- The pages in every namespace this user can publish to, each with a way to take it down.
   let spaces ← Auth.namespaces root actor.user
   let pages := (← Room.publicPages root).filter (spaces.contains <| Room.spaceOf ·.path) |>.qsort (·.path < ·.path)
@@ -169,8 +198,12 @@ private def accountPage (root : System.FilePath) (actor : Auth.Principal) (flash
   "<h2>Published pages</h2>" ++
   (if pages.isEmpty then "<p class=\"hint\">Nothing is published where you can publish yet. Share a notebook from the editor.</p>"
    else "<ul class=\"links pages\">" ++ pageItems ++ "</ul>") ++
-  "<h2>Groups</h2><p class=\"hint\">A group has its own address for pages, like /physics-club/notes. Its members can publish there.</p>" ++
+  "<h2>Groups</h2><p class=\"hint\">A group has its own address for pages, like /physics-club/notes. Its members can publish there. " ++
+  "Its members change only when everyone affected agrees: the members, and whoever would join.</p>" ++
+  (if asked.isEmpty then "" else s!"<h3>Asked of you</h3><ul class=\"people\">{asked}</ul>") ++
   cards ++
+  "<form class=\"inline\" method=\"post\" action=\"/account/groups\"><input type=\"hidden\" name=\"action\" value=\"join\">" ++
+  "<input name=\"name\" placeholder=\"group\" aria-label=\"Group to ask to join\" autocapitalize=\"none\" required><button class=\"secondary\">Ask to join</button></form>" ++
   "<form class=\"inline\" method=\"post\" action=\"/account/groups\"><input name=\"name\" placeholder=\"new-group\" aria-label=\"New group name\" " ++
   "pattern=\"[a-z0-9_\\-]+\" maxlength=\"64\" autocapitalize=\"none\" required><button class=\"secondary\">Create group</button></form>" ++
   "<form method=\"post\" action=\"/account/logout\" class=\"signout\"><button class=\"secondary\">Sign out</button></form>"
@@ -195,15 +228,35 @@ def accountEndpoint (root : System.FilePath) : Endpoint := fun parts req => do
     let some text ← readTextBody req.body 4096 | return some (← Response.badRequest.text "Invalid request")
     let form := (RequestTarget.parse? ("/?" ++ text)).map (·.query)
     let get := fun (k : String) => ((form.bind (·.get k)).getD "").trimAscii.toString
+    let joined := fun (r : Except String Bool) => r.map fun done =>
+      if done then "Done." else "Proposed. It takes effect when everyone it asks has approved."
     let result ← match parts[2]? with
-      | none => do pure ((← Auth.createGroup root actor (get "name")).map fun g => s!"Created the group {g.name}.")
+      | none =>
+        if get "action" == "join" then do pure (joined (← Auth.propose root actor (get "name").toLower #[(true, actor.user.login)]))
+        else do pure ((← Auth.createGroup root actor (get "name")).map fun g => s!"Created the group {g.name}.")
       | some name =>
-        let change := match get "action" with
-          | "remove" => Auth.GroupChange.remove (get "login")
-          | "owner" => .owner (get "login")
-          | _ => .add (get "login")
-        pure ((← Auth.changeGroup root actor name change).map fun g => s!"Updated {g.name}.")
+        match get "action" with
+        | "leave" => do pure ((← Auth.leave root actor name).map fun _ => s!"You left {name}.")
+        | "remove" => do pure (joined (← Auth.propose root actor name #[(false, get "login")]))
+        | _ => do pure (joined (← Auth.propose root actor name #[(true, get "login")]))
     -- Back to the account page, so reloading it does not send the form again.
+    let (kind, text) := match result with
+      | .ok m => ("ok", m)
+      | .error e => ("error", e)
+    return some (← ((noCache (Response.withStatus .seeOther)).header! "Location" s!"/account?{kind}={encodeNext text}").text "")
+  -- Approving or declining a proposed change to a group.
+  if parts[0]? == some "account" && parts[1]? == some "proposals" && parts.size == 3 && req.line.method == .post then
+    unless ← trustedHost req do return some (← Response.forbidden.text "Invalid host")
+    unless ← sameOrigin req do return some (← Response.forbidden.text "Invalid request origin")
+    let some actor ← requestPrincipal root req | return some (← ((Response.withStatus .seeOther).header! "Location" "/account").text "")
+    let some text ← readTextBody req.body 4096 | return some (← Response.badRequest.text "Invalid request")
+    let form := (RequestTarget.parse? ("/?" ++ text)).map (·.query)
+    let action := ((form.bind (·.get "action")).getD "").trimAscii.toString
+    let result ← if action == "approve" then do
+        pure ((← Auth.approve root actor parts[2]!).map fun
+          | some g => s!"Everyone agreed, so {g.name} has changed."
+          | none => "Approved. It takes effect when everyone it asks has approved.")
+      else do pure ((← Auth.decline root actor parts[2]!).map fun _ => "Closed the proposal.")
     let (kind, text) := match result with
       | .ok m => ("ok", m)
       | .error e => ("error", e)
@@ -224,7 +277,7 @@ def accountEndpoint (root : System.FilePath) : Endpoint := fun parts req => do
         | .ok _ => pure ("ok", s!"Took /{(page.dropEnd 5).toString} off the site.")
         | .error e => pure ("error", e)
     return some (← ((noCache (Response.withStatus .seeOther)).header! "Location" s!"/account?{kind}={encodeNext text}").text "")
-  unless ["account", "account/register", "api/auth/register", "account/login", "account/logout", "api/auth/token", "api/auth/users", "api/auth/me", "api/auth/logout", "api/auth/refresh"].contains path do return none
+  unless ["account", "account/register", "api/auth/register", "account/login", "account/logout", "api/auth/token", "api/auth/users", "api/auth/read-policy", "api/auth/me", "api/auth/logout", "api/auth/refresh"].contains path do return none
   unless ← trustedHost req do return some (← Response.forbidden.text "Invalid host")
   let nextParam := safeNext (req.line.uri.query.get "next")
   if path == "account/register" && req.line.method == .get then
@@ -245,6 +298,26 @@ def accountEndpoint (root : System.FilePath) : Endpoint := fun parts req => do
     | .forbidden => return some (← Response.forbidden.text "Administrator access required")
     | .invalid => return some (← Response.badRequest.text "Account operation rejected")
     | .ok us => return some (← (noCache Response.ok).json (toJson us).compress)
+  if path == "api/auth/read-policy" then
+    let some token := requestToken req | return some (← Response.unauthorized.text "Sign in required")
+    let some actor ← Auth.authenticate root token | return some (← Response.unauthorized.text "Sign in required")
+    unless actor.user.role == .admin do return some (← Response.forbidden.text "Administrator access required")
+    match req.line.method with
+    | .get =>
+      let policy := ((← Auth.readPolicy root).bind fun t => (Lean.Json.parse t).toOption).getD .null
+      return some (← (noCache Response.ok).json (Lean.Json.mkObj [("policy", policy)]).compress)
+    | .post =>
+      unless header? req (.ofString! "x-pudding-action") == some "read-policy" do
+        return some (← Response.forbidden.text "Missing action header")
+      let some text ← readTextBody req.body 65536 | return some (← Response.badRequest.text "Invalid policy")
+      let .ok body := Lean.Json.parse text | return some (← Response.badRequest.text "Invalid policy")
+      let policy := match body.getObjVal? "policy" with
+        | .ok .null | .error _ => none
+        | .ok p => some p.compress
+      match ← Auth.setReadPolicy root actor.user.login policy (admin := some actor.user.id) with
+      | .ok () => return some (← (noCache Response.ok).json (Lean.Json.mkObj [("ok", true)]).compress)
+      | .error e => return some (← Response.badRequest.text e)
+    | _ => return some (← (Response.withStatus .methodNotAllowed).text "Use GET or POST")
   if path == "account" || path == "api/auth/me" then
     unless req.line.method == .get do return some (← (Response.withStatus .methodNotAllowed).text "Use GET")
     let p ← requestPrincipal root req
