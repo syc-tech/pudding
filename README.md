@@ -301,7 +301,7 @@ def hello : Pudding.Page :=
 | `lake exe pudding api` | Write the public site response to standard output as JSON. |
 | `lake exe pudding ui [response.json]` | Render a response from a file or standard input to `dist/`. |
 | `lake exe pudding import` | Refresh the database from the site's Markdown files. Deleted sources drop out. DB-authored pages at other routes and values in other scopes are retained. |
-| `lake exe pudding read-policy [set FILE \| reset]` | Show or set what people other than administrators may read through the database socket. |
+| `lake exe pudding socket [open \| close]` | Show, or let people other than administrators use the database socket, or stop them. |
 | `lake exe pudding migrate` | Upgrade a format 4 or 5 database, or convert a version 3 one, checking every version first. Also move accounts from `accounts.json` into their own database. |
 | `lake exe pudding render` | Render stored pages to HTML and copy static assets. Works with the Markdown sources and YAML removed. |
 | `lake exe pudding export ../exported-docs` | Write page bodies as plain Markdown into a new directory, preserving relative paths. Use a destination outside the site to keep exports out of future imports. |
@@ -477,12 +477,15 @@ site's own namespace, which only administrators can publish to; `/USER` and
 `/GROUP` list their pages. Users and groups share one set of names, and paths
 of the site itself, such as `account`, `api` and `editor`, are reserved. Anyone
 can create a group on their account page, and its members can publish to it.
-Nobody manages a group. A change to its members is proposed, like a pull
-request, and takes effect only when everyone it asks has approved: every member,
-and everyone it would add, so nobody is added without agreeing and nobody is
-removed without agreeing either. A member who joins while a proposal is open is
-asked too, and one decline closes it. Anyone may ask to join, and anyone may
-leave. Administrators have no say over a group they are not in. Each page is a pointer
+Nobody manages a group, and its members change only by agreement, proposed
+like a pull request. Someone joins when every member and they have approved;
+anyone may ask to join, and a member who arrives while a proposal is open is
+asked too. Nobody is removed: members who want to go on without someone propose
+a fork under a new name, which takes effect when everyone in the fork has
+approved, and the group itself, with its name and pages, stays as it was. So
+one member cannot take a group from the rest. One decline closes a proposal,
+anyone may leave, and administrators have no say over a group they are not in.
+Each page is a pointer
 named by its address, so there is never more than one page at an address. If two
 people publish or take down a page at the same address at the same moment, the
 second is refused and asked to look again. Published pages have
@@ -675,32 +678,17 @@ edits that permissions allowed, and that only the command line makes an
 length and a JSON object with an `op` and a `token`. `login` returns a token
 for an account, and `read`, `query`, `pointer`, `pointers`, `public`, `commit`
 and `put` use one. A `commit` or `put` may change only places the rule above
-lets its account write, so a reader may publish in her own namespace through the
+lets its account write, so a reader may publish in their own namespace through the
 socket as on the site. `read`, a whole checkout with its authors and messages,
 is for administrators.
 
-Administrators read every scope the rule lets them. What others may read
-through the socket is narrower, and administrators choose it with a Datalog
-program over three relations: `Asker` (`login`, `role`), `Member` (`group`,
-`login`), one for each group the asker is in, and `Scope` (`name`, and `space`,
-the namespace of a notebook's scope). Its output lists readable scopes, and a
-scope must pass both it and the rule. With no program, only `public` is
-readable. This one lets people read their own notebooks:
-
-```json
-{"sources": [{"relation": "asker", "type": "Asker", "fields": [".login"]},
-             {"relation": "scope", "type": "Scope", "fields": [".name", ".space"]}],
- "rules": [{"head": {"relation": "ok", "terms": ["public"]}, "body": []},
-           {"head": {"relation": "ok", "terms": ["$s"]},
-            "body": [{"relation": "asker", "terms": ["$l"]}, {"relation": "scope", "terms": ["$s", "$l"]}]}],
- "output": "ok"}
-```
-
-Set it with `lake exe pudding read-policy set FILE` (or `reset`), or as an
-administrator with `POST /api/auth/read-policy` and `{"policy": …}` (header
-`X-Pudding-Action: read-policy`). It is checked by running it before it is
-kept, every change is recorded in the accounts' history, and a policy that
-fails to run lets nobody read anything.
+The socket belongs to the administrators: they run it and may change what it
+does. Others may use it only when an administrator opens it with
+`lake exe pudding socket open` (`close` to undo), or `POST /api/auth/socket`
+with `{"open": true}` and the header `X-Pudding-Action: socket`. Then they read
+and commit what the rule above lets them, as on the site: public pages, the
+notebooks they may open, their own namespace's pages. Each change is recorded in
+the accounts' history, and every request checks the setting as it is then.
 
 A program should get only what it needs. `grant` returns a token for the
 socket that can do less than the token it was asked with: `read` and `write`

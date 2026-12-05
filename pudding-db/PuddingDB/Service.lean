@@ -58,6 +58,9 @@ def handle (root : System.FilePath) (args : Lean.Json) : IO Lean.Json := do
   let .ok token := args.getObjValAs? String "token" | return err "unauthorized"
   let some actor ← Pudding.Auth.authenticate root token (database := true) | return err "unauthorized"
   unless Pudding.Auth.Limits.allows actor.limits.ops op do return err "forbidden"
+  -- The socket is the administrators'. Others use it only when they have opened it to them; every read and
+  -- commit checks this again, as the accounts are when it is made.
+  unless ← Pudding.Auth.reading root fun _ c => pure (c.mayConnect actor.user.id) do return err "forbidden"
   if op == "grant" then
     let limit := fun (k : String) => (args.getObjValAs? (Array String) k).toOption
     let seconds := (args.getObjValAs? Nat "seconds").toOption.getD 3600
@@ -104,9 +107,7 @@ def handle (root : System.FilePath) (args : Lean.Json) : IO Lean.Json := do
   let some version ← head.find? id | return err "unknown_commit"
   -- Access depends on scopes, so the service needs no application types. A read is allowed by the
   -- accounts as they are when it starts.
-  let scopes ← version.scopes
-  let visible ← Pudding.Auth.reading root fun _ c => do
-    pure (c.visible actor.user.id actor.limits (← Pudding.Auth.ReadPolicy.allowed c actor.user.id scopes))
+  let visible ← Pudding.Auth.reading root fun _ c => pure (c.visible actor.user.id actor.limits)
   if op == "pointer" then
     let .ok scope := args.getObjValAs? String "scope" | return err "invalid_request"
     let .ok name := args.getObjValAs? String "name" | return err "invalid_request"

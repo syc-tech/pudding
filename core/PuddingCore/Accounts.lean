@@ -56,8 +56,9 @@ structure Session where
 would let someone use a session. -/
 def sessionKey (id : String) : String := History.hexId (Merkle.sha256 id.toUTF8)
 
-/-- A group of users with its own namespace for published pages. Nobody manages it: its members change
-only when everyone affected agrees to a `Proposal`, and anyone may leave. -/
+/-- A group of users with its own namespace for published pages. Nobody manages it: people join only when
+everyone in it and they agree to a `Proposal`, and anyone may leave. Nobody is removed: members who want to
+go on without someone fork the group under a new name, and the group itself stays as it is. -/
 structure Group where
   name : String
   members : Array String
@@ -79,14 +80,18 @@ inductive GroupStep where
   | remove (user : String)
   deriving BEq, Inhabited, ToJson, FromJson, Encode, Decode
 
-/-- A proposed change to a group, like a pull request. It takes effect when everyone it asks has approved:
-every enabled member, and everyone it would add (`State.approvers`). -/
+/-- A proposed change to a group, like a pull request. It takes effect when everyone in the group it would
+make has approved (`State.approvers`). Without `fork`, it only adds people, and the group would be its
+members and them. With `fork`, it makes a new group of that name, whose members are the group's after its
+steps, which may remove people; the group it came from does not change. Either way, nobody is in a group
+they did not agree to, and nobody leaves one without agreeing. -/
 structure Proposal where
   id : String
   group : String
   author : String
   steps : Array GroupStep
   approvals : Array String
+  fork : Option String := none
   deriving BEq, Inhabited, ToJson, FromJson, Encode, Decode
 
 /-- What a grant leaves of its user's rights at the database socket: the scopes it may read and write, and
@@ -130,9 +135,8 @@ structure State where
   sessions : Array Session := #[]
   grants : Array Grant := #[]
   proposals : Array Proposal := #[]
-  /-- What people other than administrators may read through the database socket, as a Datalog program
-  in JSON (`ReadPolicy`); none, only the public scope. -/
-  readPolicy : Option String := none
+  /-- Whether people other than administrators may use the database socket. -/
+  socketOpen : Bool := false
   failures : Array Int := #[]
   registrations : Array Int := #[]
   deriving ToJson, FromJson
@@ -179,7 +183,7 @@ def sessionsScope := "sessions"
 def limitsScope := "limits"
 def grantsScope := "grants"
 def proposalsScope := "proposals"
-def policiesScope := "policies"
+def settingsScope := "settings"
 
 private def decodeWith (dec : Value → Except String α) (what : String) (pointers : Array (String × Repo.Target)) :
     IO (Array α) :=
@@ -226,11 +230,11 @@ def load (root : System.FilePath) : IO State := do
     accounts := users.map fun u => ⟨u, (verifiers.get? u.id).getD ⟨"", ""⟩⟩
     groups := ← decodeWith decodeGroup "group" (← Repo.pointers log commit groupsScope)
     proposals := ← decodeAll "proposal" (← Repo.pointers log commit proposalsScope)
-    readPolicy := ← do
-      let some t ← Repo.pointer? log commit policiesScope "socket-read" | pure none
-      match t.value with
-      | .str text => pure (some text)
-      | _ => throw (IO.userError "damaged accounts: the socket's read policy")
+    socketOpen := ← do
+      let some t ← Repo.pointer? log commit settingsScope "socket-open" | pure false
+      match (decode t.value : Except String Bool) with
+      | .ok b => pure b
+      | .error e => throw (IO.userError s!"damaged accounts: socket-open: {e}")
     sessions := ← decodeAll "session" (← Repo.pointers log commit sessionsScope)
     grants := ← decodeAll "grant" (← Repo.pointers log commit grantsScope)
     failures := ← limit "failures"
@@ -275,7 +279,7 @@ def save (root : System.FilePath) (s : State) (author what : String) : IO Unit :
     movesTo limitsScope (← now limitsScope) #[("failures", encode s.failures), ("registrations", encode s.registrations)] ++
     movesTo grantsScope (← now grantsScope) (s.grants.map fun g => (g.id, encode g)) ++
     movesTo proposalsScope (← now proposalsScope) (s.proposals.map fun p => (p.id, encode p)) ++
-    movesTo policiesScope (← now policiesScope) ((s.readPolicy.map fun t => ("socket-read", Value.str t)).toArray)
+    movesTo settingsScope (← now settingsScope) (if s.socketOpen then #[("socket-open", encode true)] else #[])
   if moves.isEmpty then return
   discard <| Repo.commit log author what #[] moves (head.map (·.link))
 
@@ -328,21 +332,23 @@ def State.user? (s : State) (id : String) : Option User :=
 
 /-! ### Groups change by agreement -/
 
-/-- Who must approve a proposal: every enabled member of the group as it is now, and everyone it would
-add. A member who joins while a proposal is open must approve it too. -/
-def State.approvers (s : State) (p : Proposal) : Array String :=
-  let members := ((s.groups.find? (·.name == p.group)).map (·.members)).getD #[]
-  let added := p.steps.filterMap fun | .add u => some u | .remove _ => none
-  ((members ++ added).filter (s.user? · |>.isSome)).toList.eraseDups.toArray
-
-/-- Whether everyone it asks has approved. -/
-def State.agreed (s : State) (p : Proposal) : Bool := (s.approvers p).all p.approvals.contains
-
 /-- A group after a proposal's steps, in order. -/
 def Group.after (g : Group) (steps : Array GroupStep) : Group :=
   steps.foldl (init := g) fun g step => match step with
     | .add u => if g.members.contains u then g else { g with members := g.members.push u }
     | .remove u => { g with members := g.members.filter (· != u) }
+
+/-- Who must approve a proposal: everyone who can sign in among the members of the group it would make,
+from the group as it is now. So someone who joins while a proposal is open must approve it too, and
+someone a fork leaves out is not asked, since they keep the group they are in. -/
+def State.approvers (s : State) (p : Proposal) : Array String :=
+  let now := (s.groups.find? (·.name == p.group)).getD ⟨p.group, #[]⟩
+  ((now.after p.steps).members.filter (s.user? · |>.isSome)).toList.eraseDups.toArray
+
+/-- Whether everyone it asks has approved. Nobody being asked is not agreement. -/
+def State.agreed (s : State) (p : Proposal) : Bool :=
+  let asked := s.approvers p
+  !asked.isEmpty && asked.all p.approvals.contains
 
 /-- Whether a user may open a notebook. A notebook named `SPACE/NAME` belongs to a user's or group's
 namespace, and only that user, the group's members and administrators may open it. Any other notebook is
@@ -511,8 +517,9 @@ variable {σ : Type} (c : Current σ)
 def Current.users : Array User := c.state.accounts.map (·.user)
 /-- An enabled account. -/
 def Current.user? (id : String) : Option User := c.state.user? id
-/-- The socket's read policy for people other than administrators (`ReadPolicy`). -/
-def Current.readPolicy : Option String := c.state.readPolicy
+/-- Whether someone may use the database socket: administrators always, others when it is open to them. -/
+def Current.mayConnect (id : String) : Bool :=
+  (c.state.user? id).any fun u => u.role == .admin || c.state.socketOpen
 def Current.groups : Array Group := c.state.groups
 def Current.loginOf (id : String) : String := ((c.state.accounts.find? (·.user.id == id)).map (·.user.login)).getD "?"
 /-- Whether a name is a user's or a group's, and so their namespace. -/
@@ -566,14 +573,13 @@ def placesOf (tx : PuddingDB.History.Transaction) : List Place :=
 
 section
 variable {σ : Type} (c : Current σ)
-/-- What a request may read: what the account may read by the one rule, narrowed by the socket's read
-policy (`allowed`) and by its grant. -/
-def Current.visible (id : String) (limits : Limits) (allowed : String → Bool) (scope : String) : Bool :=
-  c.state.mayRead id scope && (c.isAdmin id || allowed scope) && Limits.allows limits.read scope
+/-- What a request may read: what the account may read by the one rule, narrowed by its grant. -/
+def Current.visible (id : String) (limits : Limits) (scope : String) : Bool :=
+  c.mayConnect id && c.state.mayRead id scope && Limits.allows limits.read scope
 /-- Whether a request may make a change that lands in exactly these places: the one rule allows each, and
 so does its grant. A change must land somewhere. -/
 def Current.mayCommit (id : String) (limits : Limits) (places : List Place) : Bool :=
-  !places.isEmpty && places.all fun p => c.state.mayWrite id p && Limits.allows limits.write p.scope
+  c.mayConnect id && !places.isEmpty && places.all fun p => c.state.mayWrite id p && Limits.allows limits.write p.scope
 end
 
 /-- Permission to make a change that lands in exactly these places, through the socket. -/

@@ -135,21 +135,14 @@ def places_checks(request, token, visitor, cli, site):
     assert "id" in move(token, "notes/visitor/n", "row/a", page)
     assert move(token, "notes/visitor/n", "meta/proposal", page)["error"] == "forbidden"
     assert move(visitor, "notes/visitor/n", "row/b", page)["error"] == "forbidden"
-    # Administrators choose what others read through the socket. By default, only public pages.
+    # With the socket open, others read what the rule lets them read, as on the site: their own notebooks.
     read = lambda: request(op="pointer", token=visitor, scope="notes/visitor/n", name="row/a")
-    assert read()["error"] == "forbidden"
-    policy = dict(sources=[dict(relation="asker", type="Asker", fields=[".login"]),
-                           dict(relation="scope", type="Scope", fields=[".name", ".space"])],
-                  rules=[dict(head=dict(relation="ok", terms=["public"]), body=[]),
-                         dict(head=dict(relation="ok", terms=["$s"]),
-                              body=[dict(relation="asker", terms=["$l"]), dict(relation="scope", terms=["$s", "$l"])])],
-                  output="ok")
-    (site / "policy.json").write_text(json.dumps(policy))
-    cli("read-policy", "set", "policy.json")
     assert read()["target"]["value"] == page["value"]
     assert request(op="pointer", token=visitor, scope="private", name="home")["error"] == "forbidden"
-    cli("read-policy", "reset")
+    cli("socket", "close")
     assert read()["error"] == "forbidden"
+    assert move(visitor, "public", "visitor/mine.html", page)["error"] == "forbidden"
+    cli("socket", "open")
 
 
 def grant_checks(request, sql, token, visitor):
@@ -243,6 +236,9 @@ def check_site(site):
         assert frame(b"[" * 8_000_000)["error"] == "request_failed"
         token = request(op="login", login="owner", password=password)["token"]
         visitor = request(op="login", login="visitor", password=password)["token"]
+        # The socket is the administrators' until they open it to everyone.
+        assert request(op="public", token=visitor)["error"] == "forbidden"
+        cli("socket", "open")
         assert request(op="read", token=visitor)["error"] == "forbidden"
         base = request(op="read", token=token)["commit"]["id"]
         seeded = change(base, {"A": ([0], [])})["id"]

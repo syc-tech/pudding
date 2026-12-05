@@ -136,7 +136,7 @@ private def actionButton (action label : String) (fields : List (String × Strin
 private def proposalItem (root : System.FilePath) (actor : Auth.Principal)
     (p : Auth.Proposal) (asks waiting : Array String) : IO String := do
   let author ← Auth.loginOf root p.author
-  let change ← Auth.describeChange root p.steps
+  let change ← Auth.describe' root p
   let mut waitingFor := #[]
   for id in waiting do waitingFor := waitingFor.push (← Auth.loginOf root id)
   let status := if waiting.isEmpty then "" else s!" Waiting for {escHtml (", ".intercalate waitingFor.toList)}."
@@ -146,7 +146,7 @@ private def proposalItem (root : System.FilePath) (actor : Auth.Principal)
     (if waiting.contains me then actionButton act "Approve" [("action", "approve")] ++ actionButton act "Decline" [("action", "decline")]
      else if p.author == me then actionButton act "Withdraw" [("action", "decline")]
      else if asks.contains me then "<span class=\"role\">You approved</span>" else "")
-  return s!"<li><span>{escHtml author} proposed {escHtml change} in {escHtml p.group}.{status}</span><span class=\"actions\">{actions}</span></li>"
+  return s!"<li><span>{escHtml author} proposed {escHtml change}.{status}</span><span class=\"actions\">{actions}</span></li>"
 
 /-- A group, with its members and its open proposals. Any member may propose a change; it takes effect when
 everyone it asks has approved. Anyone may leave. -/
@@ -156,8 +156,7 @@ private def groupCard (root : System.FilePath) (actor : Auth.Principal) (g : Aut
   let mut people := ""
   for id in g.members do
     let login ← Auth.loginOf root id
-    let actions := if id == actor.user.id then actionButton url "Leave" [("action", "leave")]
-      else actionButton url "Propose removing" [("action", "remove"), ("login", login)]
+    let actions := if id == actor.user.id then actionButton url "Leave" [("action", "leave")] else ""
     people := people ++ s!"<li><span>{escHtml login}</span><span class=\"actions\">{actions}</span></li>"
   let mut open_ := ""
   for (p, asks, waiting) in proposals.filter (·.1.group == g.name) do
@@ -165,7 +164,12 @@ private def groupCard (root : System.FilePath) (actor : Auth.Principal) (g : Aut
   let openList := if open_.isEmpty then "" else s!"<h4>Proposed</h4><ul class=\"people\">{open_}</ul>"
   let add := s!"<form class=\"inline\" method=\"post\" action=\"{url}\"><input type=\"hidden\" name=\"action\" value=\"add\">" ++
     "<input name=\"login\" placeholder=\"login\" aria-label=\"Login to propose adding\" autocapitalize=\"none\" required><button class=\"secondary\">Propose adding</button></form>"
-  return s!"<section class=\"group\"><h3>{escHtml g.name} <a class=\"space\" href=\"/{escHtml g.name}\">/{escHtml g.name}</a></h3><ul class=\"people\">{people}</ul>{openList}{add}</section>"
+  -- Nobody is removed from a group. Members who want to go on without someone fork it under a new name.
+  let fork := s!"<form class=\"inline\" method=\"post\" action=\"{url}\"><input type=\"hidden\" name=\"action\" value=\"fork\">" ++
+    "<input name=\"name\" placeholder=\"new-name\" aria-label=\"Name of the new group\" pattern=\"[a-z0-9_\\-]+\" maxlength=\"64\" autocapitalize=\"none\" required>" ++
+    "<input name=\"login\" placeholder=\"without (login)\" aria-label=\"Who the new group leaves out\" autocapitalize=\"none\">" ++
+    "<button class=\"secondary\">Propose a fork</button></form>"
+  return s!"<section class=\"group\"><h3>{escHtml g.name} <a class=\"space\" href=\"/{escHtml g.name}\">/{escHtml g.name}</a></h3><ul class=\"people\">{people}</ul>{openList}{add}{fork}</section>"
 
 private def accountPage (root : System.FilePath) (actor : Auth.Principal) (flash : Option (String × String) := none) : IO String := do
   let login := escHtml actor.user.login
@@ -199,7 +203,7 @@ private def accountPage (root : System.FilePath) (actor : Auth.Principal) (flash
   (if pages.isEmpty then "<p class=\"hint\">Nothing is published where you can publish yet. Share a notebook from the editor.</p>"
    else "<ul class=\"links pages\">" ++ pageItems ++ "</ul>") ++
   "<h2>Groups</h2><p class=\"hint\">A group has its own address for pages, like /physics-club/notes. Its members can publish there. " ++
-  "Its members change only when everyone affected agrees: the members, and whoever would join.</p>" ++
+  "Someone joins only when every member and they agree. Nobody is removed: members who want to go on without someone propose a fork under a new name, which everyone in it must agree to.</p>" ++
   (if asked.isEmpty then "" else s!"<h3>Asked of you</h3><ul class=\"people\">{asked}</ul>") ++
   cards ++
   "<form class=\"inline\" method=\"post\" action=\"/account/groups\"><input type=\"hidden\" name=\"action\" value=\"join\">" ++
@@ -237,7 +241,9 @@ def accountEndpoint (root : System.FilePath) : Endpoint := fun parts req => do
       | some name =>
         match get "action" with
         | "leave" => do pure ((← Auth.leave root actor name).map fun _ => s!"You left {name}.")
-        | "remove" => do pure (joined (← Auth.propose root actor name #[(false, get "login")]))
+        | "fork" =>
+          let without := if (get "login").isEmpty then #[] else #[(false, get "login")]
+          do pure (joined (← Auth.propose root actor name without (fork := some (get "name"))))
         | _ => do pure (joined (← Auth.propose root actor name #[(true, get "login")]))
     -- Back to the account page, so reloading it does not send the form again.
     let (kind, text) := match result with
@@ -277,7 +283,7 @@ def accountEndpoint (root : System.FilePath) : Endpoint := fun parts req => do
         | .ok _ => pure ("ok", s!"Took /{(page.dropEnd 5).toString} off the site.")
         | .error e => pure ("error", e)
     return some (← ((noCache (Response.withStatus .seeOther)).header! "Location" s!"/account?{kind}={encodeNext text}").text "")
-  unless ["account", "account/register", "api/auth/register", "account/login", "account/logout", "api/auth/token", "api/auth/users", "api/auth/read-policy", "api/auth/me", "api/auth/logout", "api/auth/refresh"].contains path do return none
+  unless ["account", "account/register", "api/auth/register", "account/login", "account/logout", "api/auth/token", "api/auth/users", "api/auth/socket", "api/auth/me", "api/auth/logout", "api/auth/refresh"].contains path do return none
   unless ← trustedHost req do return some (← Response.forbidden.text "Invalid host")
   let nextParam := safeNext (req.line.uri.query.get "next")
   if path == "account/register" && req.line.method == .get then
@@ -298,25 +304,21 @@ def accountEndpoint (root : System.FilePath) : Endpoint := fun parts req => do
     | .forbidden => return some (← Response.forbidden.text "Administrator access required")
     | .invalid => return some (← Response.badRequest.text "Account operation rejected")
     | .ok us => return some (← (noCache Response.ok).json (toJson us).compress)
-  if path == "api/auth/read-policy" then
+  if path == "api/auth/socket" then
     let some token := requestToken req | return some (← Response.unauthorized.text "Sign in required")
     let some actor ← Auth.authenticate root token | return some (← Response.unauthorized.text "Sign in required")
     unless actor.user.role == .admin do return some (← Response.forbidden.text "Administrator access required")
     match req.line.method with
-    | .get =>
-      let policy := ((← Auth.readPolicy root).bind fun t => (Lean.Json.parse t).toOption).getD .null
-      return some (← (noCache Response.ok).json (Lean.Json.mkObj [("policy", policy)]).compress)
+    | .get => return some (← (noCache Response.ok).json (Lean.Json.mkObj [("open", toJson (← Auth.socketOpen root))]).compress)
     | .post =>
-      unless header? req (.ofString! "x-pudding-action") == some "read-policy" do
+      unless header? req (.ofString! "x-pudding-action") == some "socket" do
         return some (← Response.forbidden.text "Missing action header")
-      let some text ← readTextBody req.body 65536 | return some (← Response.badRequest.text "Invalid policy")
-      let .ok body := Lean.Json.parse text | return some (← Response.badRequest.text "Invalid policy")
-      let policy := match body.getObjVal? "policy" with
-        | .ok .null | .error _ => none
-        | .ok p => some p.compress
-      match ← Auth.setReadPolicy root actor.user.login policy (admin := some actor.user.id) with
-      | .ok () => return some (← (noCache Response.ok).json (Lean.Json.mkObj [("ok", true)]).compress)
-      | .error e => return some (← Response.badRequest.text e)
+      let some text ← readTextBody req.body 1024 | return some (← Response.badRequest.text "Invalid setting")
+      let .ok (opened : Bool) := Lean.Json.parse text >>= (·.getObjValAs? Bool "open")
+        | return some (← Response.badRequest.text "Send {\"open\": true} or {\"open\": false}")
+      match ← Auth.setSocketOpen root actor.user.login opened (admin := some actor.user.id) with
+      | .ok () => return some (← (noCache Response.ok).json (Lean.Json.mkObj [("open", toJson opened)]).compress)
+      | .error e => return some (← Response.forbidden.text e)
     | _ => return some (← (Response.withStatus .methodNotAllowed).text "Use GET or POST")
   if path == "account" || path == "api/auth/me" then
     unless req.line.method == .get do return some (← (Response.withStatus .methodNotAllowed).text "Use GET")

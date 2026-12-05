@@ -1,5 +1,4 @@
 import PuddingCore.Accounts
-import PuddingCore.ReadPolicy
 import Lean
 import Jose.Jwt
 import Libcrypto.Evp.Kdf
@@ -212,56 +211,81 @@ def createGroup (root : System.FilePath) (p : Principal) (name : String) : IO (E
 private def loginIn (s : State) (id : String) : String :=
   ((s.accounts.find? (·.user.id == id)).map (·.user.login)).getD "?"
 
-/-- A proposal's steps in words, such as "adding bo and removing cy". -/
-def describeSteps (s : State) (steps : Array GroupStep) : String :=
-  let words := steps.toList.map fun
-    | .add u => s!"adding {loginIn s u}"
-    | .remove u => s!"removing {loginIn s u}"
-  match words.reverse with
-  | [] => "no change"
-  | [w] => w
-  | last :: rest => ", ".intercalate rest.reverse ++ " and " ++ last
-
 private def andList : List String → String
   | [] => "nobody"
   | [a] => a
   | xs => ", ".intercalate xs.dropLast ++ " and " ++ xs.getLast!
 
-/-- Apply a proposal everyone has agreed to, and record it with who agreed. -/
+/-- A proposal in words, such as "adding bo to club" or "forking club as club2 without cy". -/
+def describeProposal (s : State) (p : Proposal) : String :=
+  let names := fun (pick : GroupStep → Option String) => andList ((p.steps.toList.filterMap pick).map (loginIn s))
+  let added := names fun | .add u => some u | _ => none
+  let removed := names fun | .remove u => some u | _ => none
+  let adds := p.steps.any (· matches .add _)
+  let removes := p.steps.any (· matches .remove _)
+  match p.fork with
+  | none => s!"adding {added} to {p.group}"
+  | some name =>
+    s!"forking {p.group} as {name}" ++ (if removes then s!" without {removed}" else "") ++
+      (if adds then s!", with {added}" else "")
+
+/-- Apply a proposal everyone has agreed to, and record it with who agreed. A fork whose name was taken
+meanwhile closes instead. -/
 private def settle (root : System.FilePath) (s : State) (p : Proposal) (author what : String) : IO (Option Group) := do
   if !s.agreed p then
     save root s author what
     return none
   let some i := s.groups.findIdx? (·.name == p.group) | save root s author what; return none
-  let g := s.groups[i]!.after p.steps
+  let made := s.groups[i]!.after p.steps
   let agreed := andList ((s.approvers p).toList.map (loginIn s))
-  save root { s with groups := s.groups.set! i g, proposals := s.proposals.filter (·.id != p.id) } author
-    s!"{what}, so {p.group} changed by {describeSteps s p.steps}, as {agreed} agreed"
-  return some g
+  let closed := { s with proposals := s.proposals.filter (·.id != p.id) }
+  match p.fork with
+  | none =>
+    let joined := andList ((p.steps.toList.filterMap fun | .add u => some u | _ => none).map (loginIn s))
+    save root { closed with groups := closed.groups.set! i made } author
+      s!"{what}, so {joined} joined {p.group}, as {agreed} agreed"
+    return some made
+  | some name =>
+    if s.accounts.any (·.user.login == name) || s.groups.any (·.name == name) then
+      save root closed author s!"{what}, but {name} was taken meanwhile, so the fork closed"
+      return none
+    let g := { made with name }
+    save root { closed with groups := closed.groups.push g } author
+      s!"{what}, so {agreed} forked {p.group} as {name}"
+    return some g
 
-/-- Propose changing a group's members. A member may propose anything; anyone else may only ask to join.
-The proposer approves it. If nobody else needs to, it takes effect at once, and the result is `true`. -/
-def propose (root : System.FilePath) (p : Principal) (group : String) (steps : Array (Bool × String)) :
-    IO (Except String Bool) := withSiteWriter root do
+/-- Propose adding people to a group, or with `fork`, a new group from it, which may leave people out. A
+member may propose either; anyone else may only ask to join. The proposer approves it. If nobody else
+needs to, it takes effect at once, and the result is `true`. -/
+def propose (root : System.FilePath) (p : Principal) (group : String) (steps : Array (Bool × String))
+    (fork : Option String := none) : IO (Except String Bool) := withSiteWriter root do
   let s ← load root
   let some g := s.groups.find? (·.name == group) | return .error "There is no such group."
+  let fork := fork.map (·.toLower)
+  if let some name := fork then
+    unless validName name do return .error "Use a name with 1–64 lowercase letters, digits, hyphens or underscores."
+    if s.accounts.any (·.user.login == name) || s.groups.any (·.name == name) then return .error "That name is taken."
   let mut out := #[]
   for (adding, login) in steps do
     let some u := (s.accounts.find? (·.user.login == login.toLower)).map (·.user) | return .error s!"There is no user {login}."
-    unless u.enabled do return .error s!"{u.login} cannot sign in, so cannot agree."
     if adding then
+      unless u.enabled do return .error s!"{u.login} cannot sign in, so cannot agree."
       if g.members.contains u.id then return .error s!"{u.login} is already a member."
       out := out.push (GroupStep.add u.id)
     else
+      if fork.isNone then
+        return .error "Nobody is removed from a group without agreeing. Fork it under a new name without them instead."
       unless g.members.contains u.id do return .error s!"{u.login} is not a member."
       out := out.push (GroupStep.remove u.id)
-  if out.isEmpty then return .error "Propose at least one change."
-  unless g.members.contains p.user.id || out == #[.add p.user.id] do
+  if out.isEmpty && fork.isNone then return .error "Propose at least one change."
+  unless g.members.contains p.user.id || (out == #[.add p.user.id] && fork.isNone) do
     return .error s!"Only members of {group} can propose changes to it. You can ask to join."
+  if (g.after out).members.isEmpty then return .error "A group needs a member."
+  unless (g.after out).members.contains p.user.id do return .error "You would not be in it."
   let id := encodeString (← randomBytes 12)
-  let proposal : Proposal := ⟨id, group, p.user.id, out, #[p.user.id]⟩
+  let proposal : Proposal := { id, group, author := p.user.id, steps := out, approvals := #[p.user.id], fork }
   let s := { s with proposals := s.proposals.push proposal }
-  let done ← settle root s proposal p.user.login s!"{p.user.login} proposed {describeSteps s out} in {group}"
+  let done ← settle root s proposal p.user.login s!"{p.user.login} proposed {describeProposal s proposal}"
   return .ok done.isSome
 
 /-- Approve a proposal. It takes effect when the last person it asks approves. -/
@@ -275,7 +299,7 @@ def approve (root : System.FilePath) (p : Principal) (id : String) : IO (Except 
       else { proposal with approvals := proposal.approvals.push p.user.id }
     let s := { s with proposals := s.proposals.set! i proposal }
     return .ok (← settle root s proposal p.user.login
-      s!"{p.user.login} approved {describeSteps s proposal.steps} in {proposal.group}")
+      s!"{p.user.login} approved {describeProposal s proposal}")
 
 /-- Decline a proposal, or withdraw one's own. Agreement must be unanimous, so it closes. -/
 def decline (root : System.FilePath) (p : Principal) (id : String) : IO (Except String Unit) :=
@@ -286,7 +310,7 @@ def decline (root : System.FilePath) (p : Principal) (id : String) : IO (Except 
       return .error "This proposal does not ask you."
     let verb := if proposal.author == p.user.id then "withdrew" else "declined"
     save root { s with proposals := s.proposals.filter (·.id != id) } p.user.login
-      s!"{p.user.login} {verb} {describeSteps s proposal.steps} in {proposal.group}"
+      s!"{p.user.login} {verb} {describeProposal s proposal}"
     return .ok ()
 
 /-- Leave a group. Nobody else is asked: no one can be kept in a group. -/
@@ -304,23 +328,24 @@ def openProposals (root : System.FilePath) : IO (Array (Proposal × Array String
   let s ← load root
   return s.proposals.map fun p => (p, s.approvers p, (s.approvers p).filter (!p.approvals.contains ·))
 
-def describeChange (root : System.FilePath) (steps : Array GroupStep) : IO String := return describeSteps (← load root) steps
+def describe' (root : System.FilePath) (p : Proposal) : IO String := return describeProposal (← load root) p
 
-/-- Set what people other than administrators may read through the socket, or with none, only the public
-scope. The policy must run. `admin`, if given, must be an administrator's ID when the change is made; the
-command line gives none, since it acts as the site's owner. -/
-def setReadPolicy (root : System.FilePath) (author : String) (text : Option String) (admin : Option String := none) :
+/-- Open the database socket to people other than administrators, or close it to them. `admin`, if given,
+must be an administrator's ID when the change is made; the command line gives none, since it acts as the
+site's owner. -/
+def setSocketOpen (root : System.FilePath) (author : String) (opened : Bool) (admin : Option String := none) :
     IO (Except String Unit) :=
   withSiteWriter root do
-    if let some t := text then
-      if let .error e ← ReadPolicy.check t then return .error e
     let s ← load root
     if let some id := admin then
       unless (s.user? id).any (·.role == .admin) do return .error "Administrator access required"
-    let what := if text.isSome then s!"{author} set what the socket lets non-administrators read"
-      else s!"{author} reset the socket to let non-administrators read only public pages"
-    save root { s with readPolicy := text } author what
+    if s.socketOpen == opened then return .ok ()
+    save root { s with socketOpen := opened } author
+      (if opened then s!"{author} let everyone use the database socket" else s!"{author} kept the database socket for administrators")
     return .ok ()
+
+/-- Whether people other than administrators may use the database socket. -/
+def socketOpen (root : System.FilePath) : IO Bool := return (← load root).socketOpen
 
 def namespaces (root : System.FilePath) (user : User) : IO (Array String) := return (← load root).namespaces user
 
@@ -396,8 +421,5 @@ def administer (root : System.FilePath) (token : String) (cmd : Administration) 
     catch e =>
       if e matches .userError _ then return .invalid else throw e
     return .ok (← users root)
-
-/-- The socket's read policy for people other than administrators, if one is set. -/
-def readPolicy (root : System.FilePath) : IO (Option String) := return (← load root).readPolicy
 
 end Pudding.Auth

@@ -23,11 +23,9 @@ def Pudding.runCLI (args : List String) (registry : Plugins.Registry names) : IO
       Web.pluginEndpoints root registry parts req
     Pudding.Web.serve root (Pudding.readResponse root) port.toUInt16 (Web.withCors endpoints)
   | "user" :: cmd => Pudding.Auth.manage root cmd
-  | ["read-policy"] => IO.println ((← Pudding.Auth.readPolicy root).getD "none: only the public scope")
-  | ["read-policy", "reset"] =>
-    IO.ofExcept ((← Pudding.Auth.setReadPolicy root "local:user" none).mapError IO.userError)
-  | ["read-policy", "set", file] =>
-    IO.ofExcept ((← Pudding.Auth.setReadPolicy root "local:user" (some (← IO.FS.readFile file))).mapError IO.userError)
+  | ["socket"] => IO.println (if ← Pudding.Auth.socketOpen root then "open to everyone" else "administrators only")
+  | ["socket", "open"] => IO.ofExcept ((← Pudding.Auth.setSocketOpen root "local:user" true).mapError IO.userError)
+  | ["socket", "close"] => IO.ofExcept ((← Pudding.Auth.setSocketOpen root "local:user" false).mapError IO.userError)
   | ["render"] =>
     let count ← Pudding.buildSite root
     IO.println s!"Rendered {count} page(s) to dist/"
@@ -60,4 +58,4 @@ def Pudding.runCLI (args : List String) (registry : Plugins.Registry names) : IO
   | ["export", destination] =>
     let count ← Pudding.exportSite root destination
     IO.println s!"Exported {count} Markdown page(s) to {destination}"
-  | _ => throw (IO.userError "usage: pudding [user ... | read-policy [set FILE | reset] | api | ui [RESPONSE.json] | render | import | files sync [DIR] | migrate | export NEW_DIRECTORY]")
+  | _ => throw (IO.userError "usage: pudding [user ... | socket [open | close] | api | ui [RESPONSE.json] | render | import | files sync [DIR] | migrate | export NEW_DIRECTORY]")

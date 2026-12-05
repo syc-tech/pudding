@@ -151,8 +151,10 @@ Not proved:
   (`core/PuddingCore/Accounts.lean`), so an administrator writes into nobody's namespace through either.
   A third kind of writer came out of it: a notebook's sharing state (who has approved) is the protocol's,
   and nobody writes it directly, or approvals could be forged.
-- **Groups change by unanimous agreement.** There are no owners. A change is proposed like a pull request
-  and takes effect when everyone it asks has approved: every member and everyone it would add. Anyone may
-  leave. This is the first consensus rule; a different one can replace `State.agreed` later.
-- **Reading through the socket is an administrator's policy.** A Datalog program over the asker, their
-  groups and the scopes, which can only narrow the rule. With none, only public pages.
+- **Groups change by unanimous agreement.** There are no owners. Joining is proposed like a pull request
+  and takes effect when every member and the newcomer approve. Nobody is removed: members who want to go on
+  without someone fork the group under a new name, which everyone in the fork must approve, and the
+  original group keeps its name and pages. Agreement is always unanimous within the group a proposal would
+  make (`State.approvers`), and nobody can take a group from the others. Anyone may leave.
+- **The socket is the administrators'.** They own its listener and may change it. A single setting lets
+  everyone else connect, and then the one rule decides what they may read and write, as on the site.
