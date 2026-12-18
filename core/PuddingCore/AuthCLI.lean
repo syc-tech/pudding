@@ -27,10 +27,15 @@ def manage (root : System.FilePath) (args : List String) : IO Unit := do
     for user in ← users root do IO.println (Lean.toJson user).compress
   | ["add", name, role] =>
     discard <| addUser root name (← parseRole role) (← passwordInput)
+  | ["key", name] =>
+    let some («public», id) ← keyOf root name
+      | throw (IO.userError "This account has no signing key yet. It gets one when it next signs in.")
+    IO.println «public»
+    IO.println id
   | ["password", name] => changeUser root name (.password (← passwordInput))
   | ["disable", name] => changeUser root name (.enabled false)
   | ["enable", name] => changeUser root name (.enabled true)
   | ["role", name, role] => changeUser root name (.role (← parseRole role))
-  | _ => throw (IO.userError "usage: pudding user {add LOGIN ROLE | list | password LOGIN | disable LOGIN | enable LOGIN | role LOGIN ROLE}")
+  | _ => throw (IO.userError "usage: pudding user {add LOGIN ROLE | list | key LOGIN | password LOGIN | disable LOGIN | enable LOGIN | role LOGIN ROLE}")
 
 end Pudding.Auth

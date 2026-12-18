@@ -8,8 +8,8 @@ the rest of Pudding can take permissions without depending on how people sign in
 The accounts are a database of their own, `.pudding/auth/accounts.pudding`, apart from the site's. Every
 change to them is a commit whose author and message say what happened, such as a sign-in, a failed one, or
 someone joining a group, so its history is the record of who did what. It keeps no secrets: a session is
-kept as the hash of its ID, and password verifiers are in `verifiers.json` beside it, which is overwritten
-when one changes and so keeps no old ones. The rest of Pudding reads the accounts only as they are now,
+kept as the hash of its ID, and password verifiers and the private halves of signing keys are in
+`verifiers.json` beside it, which is overwritten when one changes and so keeps no old ones. The rest of Pudding reads the accounts only as they are now,
 through `Current` (below). -/
 
 namespace Pudding.Auth
@@ -40,9 +40,18 @@ structure Verifier where
   digest : String
   deriving BEq, ToJson, FromJson
 
+/-- An account's signing key (`PuddingCore.Signing`). The accounts' database has `public`, its public text.
+`secret` is in `verifiers.json`. -/
+structure SigningKey where
+  secret : String
+  «public» : String
+  deriving BEq, ToJson, FromJson
+
 structure Account where
   user : User
   argon2idV1 : Verifier
+  /-- Accounts made before there were signing keys get theirs the next time they sign in. -/
+  key : Option SigningKey := none
   deriving ToJson, FromJson
 
 /-- A signed-in session. `id` is the hash of the ID in the session's token (`sessionKey`). -/
@@ -183,6 +192,8 @@ def sessionsScope := "sessions"
 def limitsScope := "limits"
 def grantsScope := "grants"
 def proposalsScope := "proposals"
+/-- Each account's public key, under the account's ID. -/
+def keysScope := "keys"
 def settingsScope := "settings"
 
 private def decodeWith (dec : Value → Except String α) (what : String) (pointers : Array (String × Repo.Target)) :
@@ -196,18 +207,19 @@ private def decodeAll [Decode α] (what : String) (pointers : Array (String × R
     | .ok x => pure x
     | .error e => throw (IO.userError s!"damaged accounts: {what} {name}: {e}")
 
-/-- A password verifier, with the ID of its account. -/
+/-- An account's secrets, with its ID: its password verifier, and the private half of its signing key. -/
 private structure Keyed where
   id : String
   verifier : Verifier
-  deriving ToJson, FromJson
+  signingKey : Option String := none
+  deriving BEq, ToJson, FromJson
 
-private def readVerifiers (root : System.FilePath) : IO (Std.HashMap String Verifier) := do
+private def readVerifiers (root : System.FilePath) : IO (Std.HashMap String Keyed) := do
   let path := verifiersPath root
   unless ← path.pathExists do return {}
   let .ok (list : Array Keyed) := Lean.Json.parse (← IO.FS.readFile path) >>= fromJson?
     | throw (IO.userError s!"{path} is damaged")
-  return Std.HashMap.ofList (list.map fun k => (k.id, k.verifier)).toList
+  return Std.HashMap.ofList (list.map fun k => (k.id, k)).toList
 
 /-- The accounts as they are now. -/
 def load (root : System.FilePath) : IO State := do
@@ -220,6 +232,15 @@ def load (root : System.FilePath) : IO State := do
   let some commit ← Repo.head? log | return {}
   let verifiers ← readVerifiers root
   let users : Array User ← decodeAll "user" (← Repo.pointers log commit usersScope)
+  let publicKeys : Array (String × String) ← (← Repo.pointers log commit keysScope).mapM fun (id, t) =>
+    match (decode t.value : Except String String) with
+    | .ok text => pure (id, text)
+    | .error e => throw (IO.userError s!"damaged accounts: key {id}: {e}")
+  -- A key is usable only with both halves.
+  let keyOf := fun (id : String) => do
+    let secret ← (← verifiers.get? id).signingKey
+    let (_, «public») ← publicKeys.find? (·.1 == id)
+    some (⟨secret, «public»⟩ : SigningKey)
   let limit := fun (name : String) => do
     let some t ← Repo.pointer? log commit limitsScope name | return #[]
     match (decode t.value : Except String (Array Int)) with
@@ -227,7 +248,7 @@ def load (root : System.FilePath) : IO State := do
     | .error e => throw (IO.userError s!"damaged accounts: {name}: {e}")
   return {
     -- An account without a verifier cannot sign in: no password derives to an empty digest.
-    accounts := users.map fun u => ⟨u, (verifiers.get? u.id).getD ⟨"", ""⟩⟩
+    accounts := users.map fun u => ⟨u, ((verifiers.get? u.id).map (·.verifier)).getD ⟨"", ""⟩, keyOf u.id⟩
     groups := ← decodeWith decodeGroup "group" (← Repo.pointers log commit groupsScope)
     proposals := ← decodeAll "proposal" (← Repo.pointers log commit proposalsScope)
     socketOpen := ← do
@@ -259,10 +280,10 @@ def save (root : System.FilePath) (s : State) (author what : String) : IO Unit :
   let s := Pudding.Auth.State.prune s
   IO.FS.createDirAll (dir root)
   IO.Prim.setAccessRights (dir root) 0o700
-  let verifiers := Std.HashMap.ofList (s.accounts.map fun a => (a.user.id, a.argon2idV1)).toList
+  let list := s.accounts.map fun a =>
+    ({ id := a.user.id, verifier := a.argon2idV1, signingKey := a.key.map (·.secret) } : Keyed)
   let known ← readVerifiers root
-  unless verifiers.size == known.size && verifiers.toList.all (fun (id, v) => known.get? id == some v) do
-    let list := (s.accounts.map fun a => ({ id := a.user.id, verifier := a.argon2idV1 } : Keyed))
+  unless list.size == known.size && list.all (fun k => known.get? k.id == some k) do
     saveFile (verifiersPath root) (toJson list).compress.toUTF8
   let log ← Log.open (accountsPath root) (writable := true)
   -- Only the site's owner may read the accounts, as with everything in this folder.
@@ -279,6 +300,7 @@ def save (root : System.FilePath) (s : State) (author what : String) : IO Unit :
     movesTo limitsScope (← now limitsScope) #[("failures", encode s.failures), ("registrations", encode s.registrations)] ++
     movesTo grantsScope (← now grantsScope) (s.grants.map fun g => (g.id, encode g)) ++
     movesTo proposalsScope (← now proposalsScope) (s.proposals.map fun p => (p.id, encode p)) ++
+    movesTo keysScope (← now keysScope) (s.accounts.filterMap fun a => a.key.map fun k => (a.user.id, encode k.public)) ++
     movesTo settingsScope (← now settingsScope) (if s.socketOpen then #[("socket-open", encode true)] else #[])
   if moves.isEmpty then return
   discard <| Repo.commit log author what #[] moves (head.map (·.link))

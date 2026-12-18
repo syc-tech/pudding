@@ -152,6 +152,19 @@ def accountTests (root : System.FilePath) (adaId boToken : String) : IO Unit := 
   for account in (← Auth.load root).accounts do
     let v := account.argon2idV1
     check (!v.digest.isEmpty && !contains v.digest && !contains v.salt) s!"{account.user.login}'s verifier is not in the history"
+  -- Each account has a signing key. Its public half is in the history, and its private half is not.
+  for account in (← Auth.load root).accounts do
+    let some key := account.key | throw (IO.userError s!"{account.user.login} has no signing key")
+    check (contains key.public && !contains key.secret) s!"only the public half of {account.user.login}'s key is in the history"
+  let agreed := "what was agreed".toUTF8
+  let some signature ← Auth.signAs root adaId "pudding.test" agreed | throw (IO.userError "Ada signs")
+  let some (adaKey, adaKeyId) ← Auth.keyOf root "ada" | throw (IO.userError "Ada has a key")
+  let some (boKey, _) ← Auth.keyOf root "bo" | throw (IO.userError "Bo has a key")
+  check (← Pudding.Signing.verify adaKey "pudding.test" agreed signature) "an account's signature verifies"
+  check (!(← Pudding.Signing.verify adaKey "pudding.other" agreed signature)) "only for the purpose it was made for"
+  check (!(← Pudding.Signing.verify adaKey "pudding.test" "something else".toUTF8 signature)) "only for the message it was made for"
+  check (!(← Pudding.Signing.verify boKey "pudding.test" agreed signature)) "and only with the signer's key"
+  check (adaKeyId.length == 64 && adaKeyId == Pudding.Signing.identityId adaKey) "a key's ID is the hash of its public text"
   let jti := ((boToken.splitOn ".")[1]?.bind fun part => do
     let json ← (String.fromUTF8? (← Leancrypto.Codec.Base64Url.decodeString part)).bind (Lean.Json.parse · |>.toOption)
     (json.getObjValAs? String "jti").toOption).getD ""
@@ -181,7 +194,9 @@ def accountTests (root : System.FilePath) (adaId boToken : String) : IO Unit := 
     IO.FS.writeBinFile (dir / "signing.key") (← IO.FS.readBinFile (root / ".pudding" / "auth" / "signing.key"))
     let now := (← Std.Time.Timestamp.now).toSecondsSinceUnixEpoch.toInt
     let current ← Auth.load root
-    let legacy : Auth.State := { current with sessions := #[⟨"raw-session-id", adaId, now + 600⟩], failures := #[] }
+    -- Accounts from then have no signing keys.
+    let legacy : Auth.State := { current with accounts := current.accounts.map ({ · with key := none }),
+                                              sessions := #[⟨"raw-session-id", adaId, now + 600⟩], failures := #[] }
     IO.FS.writeFile (dir / "accounts.json") (Lean.toJson legacy).compress
     check ((← (Auth.login old "ada" "a long enough password").toBaseIO) matches .error _) "old accounts are not read as if there were none"
     check ((← Auth.migrate old) == some legacy.accounts.size) "migrated"
@@ -193,6 +208,9 @@ def accountTests (root : System.FilePath) (adaId boToken : String) : IO Unit := 
       | .success .. => true
       | _ => false
     check signedIn "passwords still work"
+    check ((← Auth.keyOf old "ada").isSome && (← Auth.keyOf old "bo").isNone) "an older account gets its signing key when it signs in"
+    let oldLog ← PuddingDB.Log.Log.open (Auth.accountsPath old)
+    check (((← PuddingDB.Repo.head? oldLog).map (·.message)) == some "ada signed in, and was given a signing key") "which the history says"
     check ((← Auth.migrate old) == none) "a second migration does nothing"
 
 private def principal (root : System.FilePath) (login : String) : IO Auth.Principal := do

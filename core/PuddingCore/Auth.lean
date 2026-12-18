@@ -3,6 +3,7 @@ import Lean
 import Jose.Jwt
 import Libcrypto.Evp.Kdf
 import Libcrypto.ConstantTime
+import PuddingCore.Signing
 
 namespace Pudding.Auth
 open Lean
@@ -47,6 +48,11 @@ private def validateNew (s : State) (name password : String) : Except Registrati
 private def roleName : Role → String
   | .reader => "a reader" | .editor => "an editor" | .admin => "an administrator"
 
+/-- A new signing key. -/
+private def newKey : IO SigningKey := do
+  let secret ← Signing.Secret.new
+  return ⟨secret.hex, ← secret.publicText⟩
+
 private def createAccount (root : System.FilePath) (s : State) (login : String) (role : Role)
     (password : String) (author : String) : IO User := do
   let verifier ← newVerifier password
@@ -57,7 +63,7 @@ private def createAccount (root : System.FilePath) (s : State) (login : String) 
     unless s.accounts.isEmpty do throw (IO.userError "Missing JWT signing key")
     saveFile keyFile (← randomBytes 32)
   let u : User := ⟨encodeString (← randomBytes 16), login, role, true⟩
-  save root { s with accounts := s.accounts.push ⟨u, verifier⟩ } (if author.isEmpty then login else author)
+  save root { s with accounts := s.accounts.push ⟨u, verifier, some (← newKey)⟩ } (if author.isEmpty then login else author)
     s!"Added {login} as {roleName role}"
   return u
 
@@ -83,6 +89,17 @@ def register (root : System.FilePath) (name password : String) : IO (Except Regi
 def addUser (root : System.FilePath) (name : String) (role : Role) (password : String)
     (author := "local:user") : IO User :=
   withSiteWriter root (addLocked root name role password author)
+
+/-- An account's public key, and the key's ID, which is the hash of that text. -/
+def keyOf (root : System.FilePath) (login : String) : IO (Option (String × String)) := do
+  let some a := (← load root).accounts.find? (·.user.login == login.toLower) | return none
+  return a.key.map fun k => (k.public, Signing.identityId k.public)
+
+/-- Sign a message as an account, for one purpose (`Signing.sign`). -/
+def signAs (root : System.FilePath) (userId namespace_ : String) (message : ByteArray) : IO (Option String) := do
+  let some a := (← load root).accounts.find? (·.user.id == userId) | return none
+  let some secret := a.key.bind (Signing.Secret.ofHex? ·.secret) | return none
+  return some (← Signing.sign secret namespace_ message)
 
 inductive Change where
   | password (secret : String)
@@ -153,8 +170,12 @@ def login (root : System.FilePath) (name password : String) : IO LoginResult := 
     let expires := now + 600
     let token ← sign root "pudding-api" a.user.id sid now expires
     let sessions := s.sessions.filter (·.expires > now)
-    save root { s with failures, sessions := sessions.push ⟨sessionKey sid, a.user.id, expires⟩ } a.user.login
-      s!"{a.user.login} signed in"
+    -- An account from before there were signing keys gets its key now.
+    let accounts ← if a.key.isSome then pure s.accounts else do
+      let key ← newKey
+      pure (s.accounts.map fun b => if b.user.id == a.user.id then { b with key := some key } else b)
+    save root { s with accounts, failures, sessions := sessions.push ⟨sessionKey sid, a.user.id, expires⟩ } a.user.login
+      (s!"{a.user.login} signed in" ++ if a.key.isSome then "" else ", and was given a signing key")
     return .success a.user token
 
 structure Principal where
