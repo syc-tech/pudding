@@ -90,7 +90,7 @@ def accountLayout (title body : String) (signedIn : Bool := false) : String :=
   "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">" ++
   "<title>" ++ escHtml title ++ " · Pudding</title><link rel=\"stylesheet\" href=\"/_pudding/account.css?v=" ++ EditorAssets.version ++ "\"></head>" ++
   "<body><header class=\"top\"><a class=\"brand\" href=\"/\">Pudding</a><nav><a href=\"/editor\">Notebooks</a>" ++
-  (if signedIn then "<a href=\"/account\">Account</a>" else "") ++ "</nav></header>" ++
+  (if signedIn then "<a href=\"/cateye\">Diagrams</a><a href=\"/account\">Account</a>" else "") ++ "</nav></header>" ++
   "<main><div class=\"card\">" ++ body ++ "</div></main>" ++ accountScript ++ "</body></html>"
 
 private def notice (kind text : String) : String := s!"<p class=\"notice {kind}\" role=\"{if kind == "error" then "alert" else "status"}\">{text}</p>"

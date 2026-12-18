@@ -3,6 +3,7 @@ import PuddingCore.PluginHTTP
 import PuddingCore.AuthCLI
 import PuddingCore.Files
 import PuddingCore.EditorHTTP
+import PuddingCore.CateyeHTTP
 
 private def renderResponse (root : System.FilePath) (json : String) : IO Unit := do
   let response ← IO.ofExcept (Lean.Json.parse json >>= Lean.fromJson?)
@@ -20,6 +21,7 @@ def Pudding.runCLI (args : List String) (registry : Plugins.Registry names) : IO
     discard <| IO.asTask (Pudding.Editor.saver root) .dedicated
     let endpoints : Web.Endpoint := fun parts req => do
       if let some reply ← Pudding.Editor.endpoint root parts req then return some reply
+      if let some reply ← Pudding.Diagrams.endpoint root parts req then return some reply
       Web.pluginEndpoints root registry parts req
     Pudding.Web.serve root (Pudding.readResponse root) port.toUInt16 (Web.withCors endpoints)
   | "user" :: cmd => Pudding.Auth.manage root cmd

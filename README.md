@@ -4,6 +4,10 @@ Pudding is a Lean CMS prototype. Its database stores deduplicated values as
 triples, and applications supply the types when they query it.
 The database lives in `pudding-db/`. The first CMS content type and Markdown
 importer live in `core/`. The example content lives in `docs/`.
+[Pudding Cups](pudding-cups/README.md), a peer-to-peer workspace for sharing Lean
+proofs, notes and files, lives in `pudding-cups/`.
+[Cateye](cateye/README.md), which draws a Lean project's types and functions as a
+diagram, lives in `cateye/`. Editors can open it in a site at `/cateye`.
 
 ```lean
 import PuddingDB
@@ -616,8 +620,17 @@ only once. Every change is a commit whose author and message say what
 happened, such as `bo signed in`, `A sign-in as bo failed` or
 `bo added ada to club`, so the history is a record of who did what. It keeps
 no secrets: a session is kept as the SHA-256 hash of its ID, and the password
-verifiers are in `verifiers.json`, which is overwritten when one changes and so
-keeps no old ones. The rest of Pudding reads the accounts only as they are now
+verifiers and private keys are in `verifiers.json`, which is overwritten when
+one changes and so keeps no old ones.
+
+Each account has a signing key: an Ed25519 key, made with the account, or at
+its next sign-in for an account from before there were keys. The accounts'
+database has the public half, and `lake exe pudding user key LOGIN` prints it
+with the key's ID, which is the SHA-256 hash of the public text. A signature
+is an OpenSSH signature in a namespace that says what it is for, the same that
+`ssh-keygen -Y sign` makes, and only its one written form is accepted
+(`Signing.accepted_eq_written`). [Pudding Cups](pudding-cups/README.md) signs
+with the same code. The rest of Pudding reads the accounts only as they are now
 (below). Accounts kept in `accounts.json` by an earlier version are moved by
 `lake exe pudding migrate`, which checks them and keeps the old file as
 `accounts.json.migrated`; delete it once you no longer need it, since it holds

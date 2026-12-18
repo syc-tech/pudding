@@ -2,3 +2,5 @@
 .pudding/
 node_modules/
 core/PuddingCore/EditorAssets.lean
+.pudding-cups/
+.cateye/

@@ -1,0 +1,11 @@
+.lake/
+.DS_Store
+__pycache__/
+
+.cateye/
+
+# Legacy generated views from before the rename
+.lean-viz/
+
+# A Lean Beans store from before the merge. It holds private keys.
+.leanbeans/

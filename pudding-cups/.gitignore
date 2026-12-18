@@ -1,0 +1,7 @@
+/.pudding-cups/
+# A store from before the rename. It holds private keys.
+/.beans/
+__pycache__/
+/desktop/gen/
+/desktop/target/
+/desktop/icons/icon.png

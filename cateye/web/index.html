@@ -1,0 +1,971 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cateye · Categorical diagrams for Lean</title>
+<meta name="description" content="Explore Lean types, morphisms, and categorical relationships with Cateye.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 40 40%27%3E%3Crect width=%2740%27 height=%2740%27 rx=%2710%27 fill=%27%23246753%27/%3E%3Cpath d=%27M5 20Q20 2 35 20Q20 38 5 20Z%27 fill=%27none%27 stroke=%27%23fcfcf8%27 stroke-width=%272%27/%3E%3Cellipse cx=%2720%27 cy=%2720%27 rx=%273%27 ry=%277%27 fill=%27%23fcfcf8%27/%3E%3C/svg%3E">
+<style>
+:root{font-family:Inter,ui-sans-serif,system-ui,sans-serif;color:#243b39;background:#f6f7f3;font-size:14px}*{box-sizing:border-box}body{margin:0}header{height:78px;border-bottom:1px solid #dce2d8;display:flex;align-items:center;justify-content:space-between;padding:0 30px;background:#fcfcf8}.brand{font-size:23px;font-weight:650;letter-spacing:-1px}.brand span{color:#248976}.eyebrow{font:10px ui-monospace,monospace;text-transform:uppercase;letter-spacing:2px;color:#74837c}.workspace{display:grid;grid-template-columns:minmax(0,1fr) 330px;height:calc(100vh - 78px)}main{min-width:0;display:flex;flex-direction:column}nav{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:20px 25px;border-bottom:1px solid #e1e6dd}button,select,input{font:inherit;border:1px solid #d2dcd2;background:#fcfcf8;color:inherit;padding:9px 12px;border-radius:6px}button{cursor:pointer}button:hover,button.active{background:#deeee4;border-color:#7eaa93}input{width:160px}button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #72b8a4;outline-offset:2px}.canvas{flex:1;min-height:380px;position:relative;background-image:radial-gradient(#cdd8cc .7px,transparent .7px);background-size:19px 19px;overflow:hidden}#graph{width:100%;height:100%;position:absolute;inset:0;touch-action:none}.math-label svg{overflow:visible;pointer-events:none}#graph{cursor:grab}#graph.panning{cursor:grabbing}.graph-node{cursor:pointer}h1{font-size:25px;font-weight:500;letter-spacing:-.7px;margin:7px 0}.graph-node{cursor:pointer}.graph-node:focus{outline:none}.graph-node:focus rect{stroke:#206b59;stroke-width:3}.edge{cursor:pointer}.edge:hover .line{stroke-width:3.5}.node-title{font:600 16px ui-sans-serif,system-ui;fill:#27423b}.node-meta{font:10px ui-monospace,monospace;fill:#748578}.case-text{font:12px ui-monospace,monospace;fill:#365449}.edge-label{font:11px ui-monospace,monospace;paint-order:stroke;stroke:#f6f7f3;stroke-width:6px;stroke-linejoin:round}.legend{padding:14px 25px;border-top:1px solid #dce2d8;display:flex;gap:20px;font-size:11px;color:#718177}.legend span::before{content:'—';margin-right:7px;color:#238575;font-weight:bold}.legend span:nth-child(2)::before{content:'┄';color:#b78318}aside{border-left:1px solid #dce2d8;background:#fcfcf8;overflow-y:auto;padding:26px}h2{font-size:20px;overflow-wrap:anywhere;font-weight:500;margin:12px 0 18px}h3{font:10px ui-monospace,monospace;letter-spacing:1.4px;text-transform:uppercase;color:#7c8c80;margin:28px 0 12px}p{line-height:1.65;color:#65756b}pre{font:12px/1.7 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;background:#eff2eb;padding:14px;border-radius:6px}code{font:12px ui-monospace,monospace}.badge{display:inline-block;padding:6px 9px;border-radius:4px;font-size:11px;background:#e1eee5;color:#28674f}.badge.sorry{background:#fbefcb;color:#8b610c}.proof{border-top:1px solid #e1e6dc;padding:12px 0}.small{font-size:11px;color:#79877d;line-height:1.6;overflow-wrap:anywhere}#notice{position:absolute;bottom:18px;left:25px;max-width:70%;color:#7c641b;font-size:12px}.controls{position:absolute;bottom:18px;right:20px;display:flex;gap:4px}.hint{font-size:11px;margin-top:14px;color:#7a8a80}@media(max-width:850px){.workspace{grid-template-columns:1fr;height:auto}.canvas{height:65vh}aside{border-left:0;border-top:1px solid #dce2d8}header{padding:0 20px}nav{padding:14px}input{width:130px}}
+.breadcrumbs{padding:10px 25px;min-height:46px;overflow-x:auto;flex-wrap:nowrap}.breadcrumbs ol{list-style:none;display:flex;gap:9px;align-items:center;margin:0;padding:0;white-space:nowrap}.breadcrumbs li{display:flex;align-items:center;gap:9px}.breadcrumbs button{border:0;background:transparent;padding:4px 6px;font-size:12px;max-width:220px;overflow:hidden;text-overflow:ellipsis}.breadcrumbs button[aria-current]{font-weight:650;color:#246753}.breadcrumbs .separator{color:#93a093}.graph-node.holding>rect{stroke:#258b73;stroke-width:3}.legend{flex-wrap:wrap}.graph-node{user-select:none}.empty-note{font:14px ui-sans-serif,system-ui;fill:#748578}
+.current-crumb{font-weight:600;color:#246753;padding:4px 6px;display:inline-flex;align-items:center}.current-crumb svg{display:block}
+
+.relationship-picker{position:relative}.relationship-picker>summary{cursor:pointer;border:1px solid #d2dcd2;border-radius:6px;padding:9px 12px;background:#fcfcf8;list-style:none}.relationship-options{position:absolute;top:42px;left:0;width:245px;padding:12px;background:#fcfcf8;border:1px solid #d2dcd2;border-radius:6px;box-shadow:0 6px 20px #243b3920;z-index:10}.relationship-options label{display:flex;align-items:center;gap:9px;padding:7px 0}.relationship-options input{width:auto}.relationship-swatch{width:14px;height:14px;border-radius:3px}.relationship-key{font-size:11px;line-height:1.7;color:#65756b;margin-top:8px}.relationship-tag{cursor:pointer}.relationship-tag:focus{outline:none}.relationship-tag:focus rect{stroke-width:3}
+
+/* Cateye workspace chrome. Diagram colors stay consistent with exported SVGs. */
+header{height:76px;padding:0 24px;background:#fcfcf8}
+.brand{display:flex;align-items:center;gap:12px;letter-spacing:0}
+.brand-mark{width:40px;height:40px;flex-shrink:0}
+.wordmark{font-size:25px;font-weight:650;letter-spacing:-1.1px;line-height:1.1}
+.brand-description{font-size:11px;font-weight:400;letter-spacing:.2px;color:#65756b;margin-top:5px}
+.workspace{height:calc(100dvh - 76px);grid-template-columns:minmax(0,1fr) 360px}
+nav[aria-label="Graph controls"]{padding:14px 22px;gap:10px;background:#fcfcf8}
+#demoPicker{font-size:12px;color:#65756b;display:flex;align-items:center;gap:8px}
+#demoPicker[hidden]{display:none}
+#demoSelect{max-width:230px;color:#243b39}
+#search{width:190px;flex:1;min-width:140px;max-width:280px;background:#f4f6f0}
+button,select,input,.relationship-picker>summary{min-height:38px;border-radius:8px;font-size:12px}
+button:disabled{opacity:.5;cursor:default}
+.primary-action{background:#246753;color:#fff;border-color:#246753;font-weight:600;margin-left:auto;white-space:nowrap}
+.primary-action:hover:not(:disabled){background:#1b5141;border-color:#1b5141}
+.breadcrumbs{background:#fcfcf8;padding:10px 22px;min-height:46px}
+.canvas{background-color:#f6f7f3;background-image:radial-gradient(#ced8ce .65px,transparent .65px);background-size:22px 22px}
+.controls{gap:0;border:1px solid #d2dcd2;border-radius:9px;overflow:hidden;box-shadow:0 2px 8px #243b3910}
+.controls button{border:0;border-radius:0;width:39px;font-size:18px}
+.controls button+button{border-left:1px solid #d2dcd2}
+.legend{padding:12px 22px;gap:10px 20px;background:#fcfcf8;line-height:1.5}
+.legend>div{margin-left:auto}
+aside{padding:0 22px 24px;scrollbar-gutter:stable}
+.inspector-heading{display:flex;justify-content:space-between;align-items:center;position:sticky;top:0;background:#fcfcf8;padding:20px 0 16px;border-bottom:1px solid #e1e6dd;font-size:12px;font-weight:600;z-index:1}
+.inspector-heading span{font:10px ui-monospace,monospace;color:#65756b;font-weight:400}
+#inspector{padding-top:12px}h2{font-size:21px;line-height:1.35;margin:8px 0 16px}h3{color:#596e60}p{font-size:13px}
+pre{border:1px solid #e2e7dd;background:#f1f4ed;padding:14px;line-height:1.8;border-radius:8px}
+summary{cursor:pointer;line-height:1.5;overflow-wrap:anywhere}
+a{color:#246753;text-underline-offset:3px}
+.relationship-picker>summary:focus-visible,summary:focus-visible{outline:3px solid #72b8a4;outline-offset:2px}
+.relationship-picker>summary::-webkit-details-marker{display:none}
+.relationship-picker[open]>summary{background:#e7f0e8;border-color:#7eaa93}
+.relationship-options{top:44px;padding:12px 16px;border-radius:10px;box-shadow:0 8px 30px #243b391a}
+.relationship-options label{font-size:12px;cursor:pointer}
+.relationship-options input{min-height:0;accent-color:#246753}
+.relationship-key{border-top:1px solid #e1e6dd;padding-top:10px}
+#notice:not(:empty){background:#fff9e7;border:1px solid #e9dcae;padding:9px 12px;border-radius:8px;box-shadow:0 2px 8px #243b3910}
+@media(max-width:1100px){.workspace{grid-template-columns:minmax(0,1fr) 310px}nav[aria-label="Graph controls"]{gap:8px;padding:12px 16px}#demoSelect{max-width:190px}.legend>div{margin-left:0}}
+@media(max-width:850px){.workspace{grid-template-columns:1fr;height:auto}header{padding:0 16px}.canvas{height:65vh;flex:auto}aside{padding:0 18px 24px}#demoSelect{max-width:220px}.legend{padding:12px 16px}}
+@media(max-width:480px){#demoPicker{width:100%}#demoSelect{flex:1;max-width:none}#search{max-width:none}.relationship-options{left:auto;right:0;width:230px}.brand-description{font-size:10px}.primary-action{margin-left:0}}
+
+.placeholder-create{display:flex;gap:6px;margin-top:8px}.placeholder-create input{min-width:0;width:100%}.placeholder-create button{flex-shrink:0;padding:5px 8px}
+.lens-draft{border-bottom:1px solid #d2dcd2;padding:16px 0}.lens-draft[hidden]{display:none}.draft-title{display:flex;align-items:center;justify-content:space-between}.draft-title h2{font-size:18px;margin:0}.draft-title button{font-size:20px;padding:0 10px}.draft-slot{border:1px dashed #bc423b;border-radius:7px;padding:9px;margin:9px 0;background:#fff5f2}.draft-slot.pending{border-color:#b58317;background:#fff5d9}.draft-slot.filled{border-color:#7eaa93;background:#f0f5ed}.draft-slot label{font-size:12px;font-weight:600}.draft-slot select{width:100%;margin-top:6px;min-width:0}.drop-target{outline:3px solid #248976!important;background:#deeee4!important}.draft-obligation{display:flex;align-items:center;justify-content:space-between;border-left:3px solid #bc423b;padding:8px 10px;margin:6px 0;font-size:12px;background:#fff5f2}.draft-obligation.pending{border-color:#b58317;background:#fff5d9}.draft-obligation.filled{border-color:#358d78;background:#eef6ed}.draft-obligation small{display:block;color:#65756b;margin-top:3px}.draft-obligation button{padding:5px 8px;min-height:30px}.lens-draft details{margin:14px 0}.lens-draft pre{max-height:300px;overflow:auto}.lens-draft #draftMessage{margin:12px 0;white-space:pre-wrap}
+
+.edge.is-emphasized .line{stroke-width:3.5}.edge-caption.is-emphasized text,.edge-caption.is-selected text{font-weight:700}
+.edge-caption.is-emphasized .math-label path,.edge-caption.is-selected .math-label path{stroke:currentColor;stroke-width:22;stroke-linejoin:round;paint-order:stroke fill}
+.edge-caption:focus{outline:none}.edge-caption:focus>rect{stroke:#248976;stroke-width:1.5}
+
+.relationship-choice{display:flex;align-items:center;gap:8px}.relationship-template{display:flex;align-items:center;gap:9px;border:0;background:transparent;text-align:left;flex:1;cursor:grab;padding:7px}.relationship-template .small{margin-left:auto}.relationship-template:active{cursor:grabbing}
+</style>
+</head>
+<body>
+<header><div class="brand" aria-label="Cateye"><svg class="brand-mark" viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="10" fill="#246753"/><path d="M5 20Q20 2 35 20Q20 38 5 20Z" fill="none" stroke="#fcfcf8" stroke-width="2"/><ellipse cx="20" cy="20" rx="3" ry="7" fill="#fcfcf8"/></svg><div><div class="wordmark">cateye</div><div class="brand-description">Categorical diagrams for Lean</div></div></div></header>
+<div class="workspace"><main><nav aria-label="Graph controls"><label id="demoPicker" hidden>View <select id="demoSelect" aria-label="Choose project or demo"></select></label><input id="search" aria-label="Filter morphisms" placeholder="Filter morphisms…"><details id="relationshipPicker" class="relationship-picker"><summary>Relationships ▾</summary><div id="relationshipOptions" class="relationship-options"></div></details><button id="undoEdit" disabled title="Undo draft edit (⌘/Ctrl Z)">Undo</button><button id="redoEdit" disabled title="Redo draft edit (⌘/Ctrl Shift Z)">Redo</button><button id="reset">Reset</button><button id="saveSvg" class="primary-action" disabled>Save SVG ↓</button></nav>
+<nav id="breadcrumbs" class="breadcrumbs" aria-label="Object path"></nav>
+<div class="canvas"><svg id="graph" role="img" aria-label="Interactive Lean declaration graph"></svg><div id="notice" role="status"></div><div class="controls"><button id="zoomOut" aria-label="Zoom out">−</button><button id="zoomIn" aria-label="Zoom in">+</button></div></div>
+<div class="legend"><span>No sorry dependency</span><span>Depends on sorry</span><div>Drag to pan · Scroll to zoom · Click to enter · Hold to expand</div></div></main>
+<aside aria-label="Lean source inspector"><div class="inspector-heading">Inspector <span>Lean source</span></div><section id="lensDraft" class="lens-draft" aria-label="Lens scaffold" hidden></section><div id="inspector" aria-live="polite"></div></aside></div>
+<script id="graph-data" type="application/json">__CATEYE_DATA__</script>
+<script id="scaffold-script">__CATEYE_SCAFFOLD__</script>
+<script id="layout-script">__CATEYE_LAYOUT__</script>
+<script id="mathjax-config">
+window.MathJax = {
+  startup: {typeset: false},
+  tex: {packages: ['base', 'ams', 'newcommand'], maxBuffer: 5000, maxMacros: 200},
+  svg: {fontCache: 'none'},
+  options: {enableMenu: false, enableAssistiveMml: false, renderActions: {assistiveMml: []}}
+};
+</script>
+<!-- Bundled MathJax 3.2.2 license:
+__CATEYE_MATHJAX_LICENSE__
+-->
+<script id="mathjax-bundle">__CATEYE_MATHJAX__</script>
+<script id="viewer-script">
+// The local server (--serve) puts its token here. Any other host leaves it, and saving becomes a download.
+const saveToken='__CATEYE_SAVE_TOKEN__';
+function canSave(){return saveToken!=='__CATEYE_SAVE'+'_TOKEN__'&&saveToken!==''&&/^https?:$/.test(window.location.protocol);}
+(() => {
+'use strict';
+let data;
+try { data = JSON.parse(document.getElementById('graph-data').textContent); }
+catch (_) {
+ document.getElementById('notice').textContent='This is the viewer template. Run lake exe cateye and open .cateye/index.html.';
+ return;
+}
+const demoList=Array.isArray(data.demos)?data.demos:[];
+const normalizeGraph=graph=>({...graph,edges:graph.edges.filter(e=>e.kind==='function').map(e=>({...e,name:e.name||e.className}))});
+const demoGraph=entry=>({...normalizeGraph(entry.graph),title:entry.title,description:entry.description,provenance:entry.provenance});
+const projectGraph=Array.isArray(data.nodes)?normalizeGraph(data):null;
+data=projectGraph||(demoList.length?demoGraph(demoList[0]):normalizeGraph(data));
+const $ = id => document.getElementById(id);
+const short = name => name.split('.').at(-1);
+const esc = value => String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const relationshipStyles={product:{label:'Product',color:'#4477bb'},coproduct:{label:'Coproduct',color:'#9957b8'},span:{label:'Span',color:'#228578'},cospan:{label:'Cospan',color:'#c26738'},isomorphism:{label:'Isomorphism',color:'#b34f79'},limit:{label:'Limit',color:'#647a26'},colimit:{label:'Colimit',color:'#087fa5'},lens:{label:'Lens',color:'#a36b20'}};
+const shownRelationships=new Set(['product','coproduct','isomorphism','lens']);
+function allRelationships(){
+ const result=[...(data.relationships||[])];
+ for(const kind of ['span','cospan']){
+  const sourceKey=kind==='span'?'source':'target',targetKey=kind==='span'?'target':'source';
+  for(const node of data.nodes){
+   const maps=data.edges.filter(e=>e[sourceKey]===node.id&&e.source!==e.target);
+   for(let i=0;i<maps.length;i++)for(let j=i+1;j<maps.length;j++){
+    if(maps[i][targetKey]===maps[j][targetKey])continue;
+    result.push({id:kind+':'+maps[i].id+':'+maps[j].id,kind,status:'unproven',
+     nodes:[node.id,maps[i][targetKey],maps[j][targetKey]],edges:[maps[i].id,maps[j].id],
+     reason:'Detected from the arrow pattern; no registered property witness.'});
+   }
+  }
+ }
+ return result;
+}
+function relationshipControls(){
+ const groups=allRelationships();
+ $('relationshipOptions').innerHTML=Object.entries(relationshipStyles).map(([kind,style])=>
+  `<div class="relationship-choice"><input type="checkbox" aria-label="Show ${style.label} regions" data-relationship-kind="${kind}" ${shownRelationships.has(kind)?'checked':''}><button class="relationship-template" draggable="true" data-relationship-template="${kind}" aria-label="Create ${style.label}; drag onto a type" title="Drag onto a type"><span class="relationship-swatch" style="background:${style.color}"></span>${style.label}<span class="small">${groups.filter(r=>r.kind===kind).length}</span></button></div>`).join('')+
+  '<div class="relationship-key">Drag a relationship onto a type to assign its roles.<br>Checkboxes toggle existing regions.<br>Solid: proved · Dotted: unproved or detected</div>';
+ $('relationshipOptions').querySelectorAll('[data-relationship-template]').forEach(button=>{
+  button.onclick=()=>newRelationship(button.dataset.relationshipTemplate);
+  button.ondragstart=event=>{event.dataTransfer.setData('application/x-cateye-template',button.dataset.relationshipTemplate);event.dataTransfer.effectAllowed='copy';};
+ });
+ $('relationshipOptions').querySelectorAll('input').forEach(input=>input.onchange=()=>{
+  if(input.checked)shownRelationships.add(input.dataset.relationshipKind);else shownRelationships.delete(input.dataset.relationshipKind);
+  render();
+ });
+}
+const collapsedRelationships=new Map();
+function collapseRelationship(group){
+ if(trail.length)return;
+ if(lensDraft){$('notice').textContent='Close the scaffold before collapsing a relationship.';return;}
+ // Overlapping regions cannot both own a node. Restore the earlier region first.
+ for(const [id,other] of collapsedRelationships)if(other.nodes.some(n=>group.nodes.includes(n)))collapsedRelationships.delete(id);
+ collapsedRelationships.set(group.id,group);
+ for(const edge of data.edges)if(group.nodes.includes(edge.source)||group.nodes.includes(edge.target))expandedMorphisms.delete(edge.id);
+ selected=null;render();inspectRelationship(group);
+}
+function expandRelationship(group){collapsedRelationships.delete(group.id);render();inspectRelationship(group);}
+function inspectRelationship(group){
+ const style=relationshipStyles[group.kind];
+ const status=group.status==='proved'?'Proved property — no sorry dependency':group.evidence?'Unproved property':'Detected shape';
+ $('inspector').innerHTML=`<h2>${esc(style.label)}</h2><div class="small">${esc(status)}</div>${group.reason?'<p>'+esc(group.reason)+'</p>':''}<h3>Objects</h3><p>${group.nodes.map(esc).join('<br>')}</p><h3>Morphisms</h3><p>${group.edges.map(esc).join('<br>')}</p>${group.evidence?describe(group.evidence):''}${(group.sorryPaths||[]).map(path=>'<pre>'+path.map(esc).join(' → ')+'</pre>').join('')}`;
+ const button=document.createElement('button');
+ button.textContent=collapsedRelationships.has(group.id)?'Expand relationship':'Collapse to node';
+ button.onclick=()=>collapsedRelationships.has(group.id)?expandRelationship(group):collapseRelationship(group);
+ button.disabled=trail.length>0||!!lensDraft;$('inspector').append(button);
+
+}
+let lensDraft=null;
+let draftSerial=0;
+const relationshipTemplates={
+ product:{roles:[['apex','Product P'],['A','Factor A'],['B','Factor B']],maps:[['fst','π₁','apex','A'],['snd','π₂','apex','B']]},
+ coproduct:{roles:[['apex','Coproduct S'],['A','Summand A'],['B','Summand B']],maps:[['inl','inl','A','apex'],['inr','inr','B','apex']]},
+ isomorphism:{roles:[['A','Source A'],['B','Target B']],maps:[['forward','forward','A','B'],['backward','backward','B','A']]},
+ span:{roles:[['apex','Common source'],['A','Target A'],['B','Target B']],maps:[['left','left','apex','A'],['right','right','apex','B']]},
+ cospan:{roles:[['apex','Common target'],['A','Source A'],['B','Source B']],maps:[['left','left','A','apex'],['right','right','B','apex']]},
+ limit:{roles:[['apex','Limit apex'],['object0','Diagram object 1'],['object1','Diagram object 2']],maps:[['leg0','leg 1','apex','object0'],['leg1','leg 2','apex','object1']]},
+ colimit:{roles:[['apex','Colimit apex'],['object0','Diagram object 1'],['object1','Diagram object 2']],maps:[['leg0','leg 1','object0','apex'],['leg1','leg 2','object1','apex']]}
+};
+const editHistory={past:[],future:[]};
+const cloneEdit=value=>JSON.parse(JSON.stringify(value));
+function editSnapshot(){return cloneEdit({draft:lensDraft,collapsed:[...collapsedRelationships]});}
+function rememberEdit(){editHistory.past.push(editSnapshot());if(editHistory.past.length>100)editHistory.past.shift();editHistory.future=[];}
+function editControls(){
+ $('undoEdit').disabled=!!lensDraft?.busy||!editHistory.past.length;
+ $('redoEdit').disabled=!!lensDraft?.busy||!editHistory.future.length;
+}
+function restoreEdit(snapshot){
+ lensDraft=snapshot.draft;collapsedRelationships.clear();snapshot.collapsed.forEach(([id,group])=>collapsedRelationships.set(id,group));
+ if(trail.length)goToDepth(0);
+ renderDraft();render();
+ $('notice').textContent='Draft edit restored. Previously saved Lean files are unchanged.';
+}
+function undoEdit(){if(lensDraft?.busy||!editHistory.past.length)return;editHistory.future.push(editSnapshot());restoreEdit(editHistory.past.pop());}
+function redoEdit(){if(lensDraft?.busy||!editHistory.future.length)return;editHistory.past.push(editSnapshot());restoreEdit(editHistory.future.pop());}
+function closeRelationshipDraft(){if(lensDraft?.busy)return;rememberEdit();lensDraft=null;renderDraft();render();}
+function draftData(){return {...data,nodes:[...data.nodes,...(lensDraft?.structuralTypes||[]),...(lensDraft?.placeholderTypes||[])],edges:[...data.edges,...(lensDraft?.structuralFunctions||[]),...(lensDraft?.placeholderFunctions||[])]};}
+function draftType(id){return lensDraft?.placeholderTypes?.find(n=>n.id===id)||lensDraft?.structuralTypes?.find(n=>n.id===id)||typeIndex.get(id);}
+function placeholderControls(role,isType){return `<div class="placeholder-create"><input data-placeholder-name="${role}" aria-label="New ${isType?'type':'function'} name for ${role}" placeholder="${isType?'Type':'Function'} name" ${lensDraft.busy?'disabled':''}><button data-create-placeholder="${role}" data-placeholder-kind="${isType?'type':'function'}" ${lensDraft.busy?'disabled':''}>New ${isType?'type':'function'}</button></div>`;}
+function wirePlaceholders(panel){panel.querySelectorAll('[data-create-placeholder]').forEach(button=>button.onclick=()=>createPlaceholder(button.dataset.createPlaceholder,button.dataset.placeholderKind));}
+function createPlaceholder(role,kind){
+ const d=lensDraft;if(!d||d.busy)return;
+ const input=$('lensDraft').querySelector(`[data-placeholder-name="${role}"]`),localName=input.value.trim();
+ const fail=message=>{$('notice').textContent=message;input.focus();};
+ if(!/^[\p{L}_][\p{L}\p{N}_']*$/u.test(localName))return fail('Use a name starting with a letter or underscore, without spaces.');
+ if(['get_put','put_get','put_put','lensWitness',...(kind==='type'?['get','put']:[])].includes(localName)||[...(d.placeholderTypes||[]),...(d.placeholderFunctions||[])].some(n=>n.localName===localName))return fail('Choose a unique placeholder name that does not conflict with generated declarations.');
+ let source,target,args=[];
+ if(kind==='function'){
+  const route=d.kind?d.routes.find(r=>r[0]===role):null;
+  source=d.kind?d.assignments[route[2]]:d.state;target=d.kind?d.assignments[route[3]]:role==='get'?d.focus:d.state;
+  if(!source||!target||!d.kind&&!d.focus)return fail('Assign the endpoint types before creating this function.');
+  if(!d.kind&&role==='put'){args=[d.state,d.focus];source='Prod';}
+ }
+ rememberEdit();d.placeholderTypes??=[];d.placeholderFunctions??=[];
+ const id='placeholder:'+kind+':'+(++draftSerial),label=id=>draftType(id)?.label||short(id);
+ if(kind==='type'){
+  d.placeholderTypes.push({id,localName,label:localName,placeholder:true,kind:'placeholder',closedType:true,cases:[],declaration:{name:localName,signature:'Type',location:{module:'Draft placeholder'},source:null}});
+  if(d.kind){d.assignments[role]=id;for(const r of d.routes)if(r[2]===role||r[3]===role)delete d.maps[r[0]];}
+  else{d[role]=id;d.get=null;d.put=null;}
+ }else{
+  const signature=(args.length?args.map(label).join(' × '):label(source))+' → '+label(target);
+  d.placeholderFunctions.push({id,localName,name:localName,placeholder:true,source,target,sourceArguments:args,targetArguments:[],scaffoldCompatible:true,kind:'function',scaffold:true,methods:[],sorryPaths:[],status:'missing',evidence:{name:localName,signature,location:{module:'Draft placeholder'},source:null}});
+  if(d.kind)d.maps[role]=id;else d[role]=id;
+ }
+ d.namespace=(d.kind?'Relationship':'CateyeLens')+Date.now()+(++draftSerial);d.generated=false;d.file=null;
+ $('notice').textContent='Placeholder added to draft. Undo removes this edit.';renderDraft();render();
+}
+function newRelationship(kind,node=null){
+ if(kind==='lens'){newLens(node);return;}
+ const template=relationshipTemplates[kind];if(!template||lensDraft?.busy)return;
+ if(node&&!CateyeScaffold.closed(draftType(node))){$('notice').textContent='Choose a named type without type parameters.';return;}
+ if(trail.length)goToDepth(0);
+ rememberEdit();collapsedRelationships.clear();
+ lensDraft={placeholderTypes:cloneEdit(lensDraft?.placeholderTypes||[]),placeholderFunctions:cloneEdit(lensDraft?.placeholderFunctions||[]),kind,namespace:'Relationship'+Date.now()+(++draftSerial),roles:cloneEdit(template.roles),routes:cloneEdit(template.maps),assignments:{},maps:{},generated:false,busy:false};
+ if(node)lensDraft.assignments[template.roles[0][0]]=node;
+ const intrinsic=node&&CateyeScaffold.structuralDraft(draftType(node),kind,lensDraft.namespace);
+ if(intrinsic){
+  Object.assign(lensDraft,intrinsic);
+  lensDraft.structuralFunctions=lensDraft.structuralFunctions.filter(map=>{
+   const existing=data.edges.find(e=>e.name===map.name&&e.source===map.source&&e.target===map.target);
+   if(!existing)return true;
+   for(const role of Object.keys(lensDraft.maps))if(lensDraft.maps[role]===map.id)lensDraft.maps[role]=existing.id;
+   return false;
+  });
+ }
+ $('relationshipPicker').open=false;renderDraft();render();
+}
+function roleCandidates(d,route){
+ return draftData().edges.filter(e=>e.source===d.assignments[route[2]]&&e.target===d.assignments[route[3]]&&e.scaffoldCompatible===true&&!(e.sourceArguments||[]).length&&!(e.targetArguments||[]).length);
+}
+function assignRelationshipRole(role,id){
+ const d=lensDraft;if(d.fixedRoles?.includes(role))return;
+ if(d.roles.some(r=>r[0]===role)){
+  if(id&&!CateyeScaffold.closed(draftType(id)))return;
+  if(d.assignments[role]===(id||null))return;
+  rememberEdit();d.assignments[role]=id||null;
+  for(const route of d.routes)if(route[2]===role||route[3]===role)delete d.maps[route[0]];
+ }else{
+  const route=d.routes.find(r=>r[0]===role);if(!route||id&&!roleCandidates(d,route).some(e=>e.id===id))return;
+  rememberEdit();d.maps[role]=id||null;
+ }
+ renderDraft();render();
+}
+function renderRelationshipDraft(panel){
+ const d=lensDraft,title=relationshipStyles[d.kind].label;
+ const types=draftData().nodes.filter(CateyeScaffold.closed);
+ const slot=(id,label,items,selected)=>`<div class="draft-slot ${selected&&!draftData().nodes.concat(draftData().edges).find(n=>n.id===selected)?.placeholder?'filled':'missing'}" data-draft-slot="${id}"><label>${esc(label)}<select data-draft-select="${id}" aria-label="${esc(title+' '+label)}" ${d.fixedRoles?.includes(id)?'disabled':''}><option value="">Drop or choose…</option>${items.map(item=>`<option value="${esc(item.id)}" ${selected===item.id?'selected':''}>${esc(item.localName||item.name||item.id)}</option>`).join('')}</select></label>${d.fixedRoles?.includes(id)?'':placeholderControls(id,d.roles.some(r=>r[0]===id))}</div>`;
+ panel.innerHTML=`<div class="draft-title"><h2>${esc(title)}</h2><button id="closeDraft" aria-label="Close relationship">×</button></div><p class="small">Assign types and morphisms to this candidate. This does not certify the relationship. Code generation for ${esc(title.toLowerCase())} is not implemented yet.</p>${d.intrinsicType?'<p class="small">Existing constructor/field structure. Additional components are draft extensions, not changes to the Lean type.</p><button id="addStructuralComponent">Add '+(d.kind==='coproduct'?'summand':'factor')+'</button>':''}${['product','coproduct'].includes(d.kind)?`<button id="toggleDraftExpansion">${d.collapsed?'Expand scaffold':'Collapse scaffold'}</button>`:''}${d.roles.map(([id,label])=>slot(id,label,types,d.assignments[id])).join('')}${d.routes.map(route=>slot(route[0],route[1],roleCandidates(d,route),d.maps[route[0]])).join('')}${['limit','colimit'].includes(d.kind)?'<button id="addDiagramObject">Add diagram object</button><div><label>From <select id="diagramFrom"></select></label><label>To <select id="diagramTo"></select></label><button id="addDiagramArrow">Add diagram arrow</button></div>':''}`;
+ wirePlaceholders(panel);
+ panel.querySelectorAll('[data-draft-select]').forEach(select=>select.onchange=()=>assignDraft(select.dataset.draftSelect,select.value));
+ panel.querySelectorAll('[data-draft-slot]').forEach(slot=>{slot.ondragover=e=>e.preventDefault();slot.ondrop=e=>{e.preventDefault();assignDraft(slot.dataset.draftSlot,e.dataTransfer.getData('application/x-cateye-object'));};});
+ $('closeDraft').onclick=closeRelationshipDraft;
+ if($('addStructuralComponent'))$('addStructuralComponent').onclick=()=>{
+  rememberEdit();const i=d.roles.length-1,role='component'+i,mapRole='structural'+i;
+  d.roles.push([role,'New '+(d.kind==='coproduct'?'summand':'factor')]);
+  d.routes.push([mapRole,d.kind==='coproduct'?'injection '+(i+1):'projection '+(i+1),d.kind==='coproduct'?role:'apex',d.kind==='coproduct'?'apex':role]);
+  d.extension=true;renderDraft();render();
+ };
+ if($('toggleDraftExpansion'))$('toggleDraftExpansion').onclick=()=>{rememberEdit();d.collapsed=!d.collapsed;renderDraft();render();};
+ if($('addDiagramObject')){
+  for(const id of ['diagramFrom','diagramTo'])$(id).innerHTML=d.roles.filter(r=>r[0]!=='apex').map(([role,label])=>`<option value="${role}">${esc(label)}</option>`).join('');
+  $('addDiagramObject').onclick=()=>{rememberEdit();const n=d.roles.length-1,id='object'+n;d.roles.push([id,'Diagram object '+(n+1)]);d.routes.push(['leg'+n,'leg '+(n+1),d.kind==='limit'?'apex':id,d.kind==='limit'?id:'apex']);renderDraft();render();};
+  $('addDiagramArrow').onclick=()=>{rememberEdit();d.routes.push(['diagramArrow'+d.routes.length,'diagram arrow '+(d.routes.filter(r=>r[0].startsWith('diagramArrow')).length+1),$('diagramFrom').value,$('diagramTo').value]);renderDraft();render();};
+ }
+}
+function relationshipDraftGraph(nodes,edges){
+ const d=lensDraft,prefix='draft:'+d.namespace+':';
+ for(const type of d.structuralTypes||[])if(!nodes.some(n=>n.id===type.id))nodes.push(typeEntry(type));
+ edges.push(...(d.structuralFunctions||[]).filter(e=>Object.values(d.maps).includes(e.id)));
+ for(const [role,label] of d.roles)if(!d.assignments[role])nodes.push({id:prefix+role,label,scaffoldRole:role,entryType:'scaffold',cases:[],declaration:{signature:label,location:{module:'Relationship candidate'}}});
+ for(const [id,label,source,target] of d.routes)if(!d.maps[id])edges.push({id:prefix+id,name:label,source:d.assignments[source]||prefix+source,target:d.assignments[target]||prefix+target,kind:'function',scaffold:true,methods:[],sorryPaths:[],status:'missing',evidence:{name:label,signature:label,location:{module:'Unfilled relationship role'},source:null}});
+ edges.push(...CateyeScaffold.componentMorphisms(d,edges));
+}
+
+function newLens(state=null){
+ if(lensDraft?.busy)return;
+ if(state&&!CateyeScaffold.closed(draftType(state))){$('notice').textContent='Lens roles need a named type without type parameters.';return;}
+ if(trail.length)goToDepth(0);
+ rememberEdit();collapsedRelationships.clear();
+ lensDraft={placeholderTypes:cloneEdit(lensDraft?.placeholderTypes||[]),placeholderFunctions:cloneEdit(lensDraft?.placeholderFunctions||[]),namespace:'CateyeLens'+Date.now()+(++draftSerial),state,focus:null,get:null,put:null,generated:false,file:null,busy:false};
+ $('relationshipPicker').open=false;renderDraft();render();
+}
+function assignDraft(role,id){
+ if(!lensDraft||lensDraft.busy)return;
+ if(lensDraft.kind){assignRelationshipRole(role,id);return;}
+ if(role==='state'||role==='focus'){
+  if(id&&!CateyeScaffold.closed(draftType(id))){$('notice').textContent='Choose a named type without type parameters.';return;}
+  if(lensDraft[role]===(id||null))return;rememberEdit();
+  lensDraft[role]=id||null;lensDraft.get=null;lensDraft.put=null;
+ }else{
+  const choices=CateyeScaffold.candidates(draftData(),lensDraft.state,lensDraft.focus);
+  if(id&&!choices[role]?.some(e=>e.id===id)){ $('notice').textContent='That morphism does not match this slot’s type.';return; }
+  if(lensDraft[role]===(id||null))return;rememberEdit();
+  lensDraft[role]=id||null;
+ }
+ // Changed bindings describe a new scaffold, never edits to an already saved file.
+ lensDraft.namespace='CateyeLens'+Date.now()+(++draftSerial);lensDraft.generated=false;lensDraft.file=null;
+ renderDraft();render();
+}
+function scaffoldCode(){return CateyeScaffold.generate(draftData(),lensDraft);}
+function renderDraft(){
+ editControls();
+ const panel=$('lensDraft');panel.hidden=!lensDraft;if(!lensDraft){panel.replaceChildren();return;}
+ if(lensDraft.kind){renderRelationshipDraft(panel);return;}
+ const d=lensDraft,ready=!!d.state&&!!d.focus,choices=CateyeScaffold.candidates(draftData(),d.state,d.focus);
+ const types=draftData().nodes.filter(CateyeScaffold.closed);
+ const options=(items,selected,empty)=>'<option value="">'+empty+'</option>'+items.map(item=>`<option value="${esc(item.id)}" ${selected===item.id?'selected':''}>${esc(item.localName||item.id)}</option>`).join('');
+ const slot=(role,label,items,selected,empty)=>`<div class="draft-slot ${selected&&!draftData().nodes.concat(draftData().edges).find(n=>n.id===selected)?.placeholder?'filled':d.generated?'pending':'missing'}" data-draft-slot="${role}"><label>${label}<select aria-label="Lens ${role}" data-draft-select="${role}" ${d.busy?'disabled':''}>${options(items,selected,empty)}</select></label>${placeholderControls(role,role==='state'||role==='focus')}</div>`;
+ const pending=(role,label)=>{
+  const selected=choices[role]?.find(e=>e.id===d[role]);
+  const status=selected?(selected.placeholder?(d.generated?'pending':'missing'):selected.status==='sorry'?'pending':'filled'):d.generated?'pending':'missing';
+  return `<div class="draft-obligation ${status}" data-draft-obligation="${role}"><span>${label}<small>${selected?(selected.placeholder?(d.generated?'Generated · sorry':'Draft placeholder'):'Existing morphism'):d.generated?(d.verified?'Lean checked · sorry':'Downloaded · unchecked'):'Missing'}</small></span>${!selected&&!d.generated?`<button data-generate-scaffold ${!ready||d.busy?'disabled':''} aria-label="Generate ${role} and lens scaffold">Generate</button>`:''}</div>`;
+ };
+ let code='Assign source and focus types to preview the Lean scaffold.';if(ready){try{code=scaffoldCode();}catch(error){code=error.message;}}
+ panel.innerHTML=`<div class="draft-title"><h2>Lens</h2><button id="closeDraft" aria-label="Close lens scaffold" ${d.busy?'disabled':''}>×</button></div>
+ <p class="small">Drag graph objects into slots, or choose them below. Red: missing. Yellow: sorry / generated. Changing a slot starts a new scaffold.</p>
+ ${slot('state','Source S',types,d.state,'Drop a source type…')}${slot('focus','Focus A',types,d.focus,'Drop a focus type…')}
+ ${slot('get','get : S → A',choices.get,d.get,'Generate a getter')}${pending('get','Getter')}
+ ${slot('put','put : S × A → S',choices.put,d.put,'Generate a setter')}${pending('put','Setter')}
+ ${pending('get_put','Read after write')}${pending('put_get','Write back what was read')}${pending('put_put','Last write wins')}
+ <details><summary>Lean code preview</summary><pre>${esc(code)}</pre></details>
+ <button id="generateLens" ${!ready||d.busy||d.generated?'disabled':''}>${d.busy?'Checking with Lean…':d.generated?'Scaffold generated':'Generate missing parts'}</button>
+ <div id="draftMessage" role="status" class="small">${d.generated?esc('Saved '+d.file+(d.verified?'. Lean checked successfully; the maps/laws still contain sorry. ':'. Download only: use --serve to verify with Lean. ')+'Add the file to your library and import it, then rebuild Cateye to include it in the project graph.'):'Generation includes missing maps and all three law stubs. Existing maps are reused. Your existing Lean files are not edited.'}</div>`;
+ wirePlaceholders(panel);
+ panel.querySelectorAll('[data-draft-select]').forEach(select=>select.onchange=()=>assignDraft(select.dataset.draftSelect,select.value));
+ panel.querySelectorAll('[data-draft-slot]').forEach(slot=>{
+  slot.ondragover=event=>{event.preventDefault();slot.classList.add('drop-target');};
+  slot.ondragleave=()=>slot.classList.remove('drop-target');
+  slot.ondrop=event=>{event.preventDefault();slot.classList.remove('drop-target');assignDraft(slot.dataset.draftSlot,event.dataTransfer.getData('application/x-cateye-object'));};
+ });
+ panel.querySelectorAll('[data-generate-scaffold]').forEach(button=>button.onclick=generateLens);
+ $('generateLens').onclick=generateLens;
+ $('closeDraft').onclick=closeRelationshipDraft;
+}
+async function generateLens(){
+ if(!lensDraft||lensDraft.busy||lensDraft.generated)return;
+ const draft=lensDraft,beforeGeneration=editSnapshot();
+ try{
+  const code=scaffoldCode();draft.busy=true;renderDraft();
+  let file;
+  if(canSave()){
+   const response=await fetch('/export-lean',{method:'POST',headers:{'Content-Type':'text/plain; charset=utf-8','X-Cateye-Token':saveToken},body:code});
+   const result=await response.json();if(!response.ok)throw new Error(result.error||'Could not save scaffold');file=result.file;draft.file=file;
+   if(!result.verified)throw new Error('Lean check failed. Saved '+file+'\n'+(result.diagnostics||'No verification result returned.'));
+   draft.verified=true;draft.diagnostics=result.diagnostics;
+  }else{
+   const url=URL.createObjectURL(new Blob([code],{type:'text/plain;charset=utf-8'}));
+   const link=document.createElement('a');file=draft.namespace+'.lean';link.href=url;link.download=file;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }
+  if(lensDraft===draft){editHistory.past.push(beforeGeneration);if(editHistory.past.length>100)editHistory.past.shift();editHistory.future=[];}
+  draft.generated=true;draft.file=file;
+ }catch(error){draft.error=error.message;}
+ finally{
+  draft.busy=false;
+  if(lensDraft===draft){renderDraft();render();if(draft.error){$('draftMessage').textContent=draft.error;delete draft.error;}}
+ }
+}
+function scaffoldGraph(nodes,edges){
+ if(!lensDraft||trail.length)return;
+ if(lensDraft.collapsed){
+  const apex=lensDraft.placeholderTypes?.find(n=>n.id===lensDraft.assignments?.apex);
+  if(apex&&!nodes.some(n=>n.id===apex.id))nodes.push({...typeEntry(apex),status:'missing'});
+  return;
+ }
+ const active=new Set(lensDraft.kind?Object.values(lensDraft.maps):[lensDraft.get,lensDraft.put]);
+ const emitted=new Set(lensDraft.kind?[]:[lensDraft.state,lensDraft.focus,lensDraft.get,lensDraft.put]);
+ for(const node of lensDraft.placeholderTypes||[])if(!nodes.some(n=>n.id===node.id))nodes.push({...typeEntry(node),status:lensDraft.generated&&emitted.has(node.id)?'sorry':'missing'});
+ for(const edge of lensDraft.placeholderFunctions||[])if(active.has(edge.id))edges.push({...edge,status:lensDraft.generated?'sorry':'missing'});
+ if(lensDraft.kind){relationshipDraftGraph(nodes,edges);return;}
+ const d=lensDraft,prefix='draft:'+d.namespace+':';
+ const makeNode=(id,label,role)=>({id,label,scaffoldRole:role,entryType:'scaffold',cases:[],declaration:{signature:label,location:{module:'Lens scaffold'}}});
+ const S=d.state||prefix+'state',A=d.focus||prefix+'focus';
+ if(!d.state)nodes.push(makeNode(S,'Source S · empty','state'));
+ if(!d.focus)nodes.push(makeNode(A,'Focus A · empty','focus'));
+ const setter=draftData().edges.find(e=>e.id===d.put),pair=setter?setter.source:prefix+'pair';
+ if(!nodes.some(n=>n.id===pair))nodes.push(makeNode(pair,(d.state?draftType(d.state)?.label||short(d.state):'S')+' × '+(d.focus?draftType(d.focus)?.label||short(d.focus):'A'),'pair'));
+ let code='Assign both type slots to generate Lean code.';if(d.state&&d.focus){try{code=scaffoldCode();}catch(error){code=error.message;}}
+ for(const [role,source,target] of [['get',S,A],['put',pair,S]])if(!d[role])edges.push({
+  id:prefix+role,name:role,source,target,kind:'function',scaffold:true,methods:[],sorryPaths:[],status:d.generated?'sorry':'missing',
+  evidence:{name:role,signature:role,location:{module:'Lens scaffold — not Lean checked'},source:{file:d.file||'Not generated',code}}
+ });
+}
+function scaffoldRegion(positions){
+ if(!lensDraft||trail.length||lensDraft.collapsed)return null;
+ const d=lensDraft,prefix='draft:'+d.namespace+':',setter=draftData().edges.find(e=>e.id===d.put);
+ const ids=d.kind?d.roles.map(([role])=>d.assignments[role]||prefix+role):[d.state||prefix+'state',d.focus||prefix+'focus',setter?setter.source:prefix+'pair'];
+ if(ids.some(id=>!positions.has(id)))return null;
+ const points=convexHull(ids.flatMap(id=>{const p=positions.get(id),pad=36;return [{x:p.x-pad,y:p.y-pad},{x:p.x+p.w+pad,y:p.y-pad},{x:p.x+p.w+pad,y:p.y+p.h+pad},{x:p.x-pad,y:p.y+p.h+pad}];}));
+ const color=d.generated?'#b58317':'#bc423b',g=el('g',{class:'scaffold-region','data-status':d.generated?'generated':'missing'});
+ g.append(el('path',{d:points.map((p,i)=>(i?'L':'M')+' '+p.x+' '+p.y).join(' ')+' Z',fill:color,'fill-opacity':.04,stroke:color,'stroke-width':2,'stroke-dasharray':'4 6','pointer-events':'none'}));
+ return g;
+}
+
+function convexHull(points){
+ const sorted=points.sort((a,b)=>a.x-b.x||a.y-b.y),turn=(a,b,c)=>(b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x);
+ const half=items=>{const out=[];for(const p of items){while(out.length>1&&turn(out.at(-2),out.at(-1),p)<=0)out.pop();out.push(p);}out.pop();return out;};
+ return [...half(sorted),...half([...sorted].reverse())];
+}
+function relationshipRegions(positions,edges,paths){
+ const ids=new Set(edges.map(e=>e.original?.id||e.id));
+ const layer=el('g',{class:'relationship-regions'});
+ for(const group of allRelationships()){
+  if(!shownRelationships.has(group.kind)||!group.nodes.every(id=>positions.has(id))||!group.edges.every(id=>ids.has(id)))continue;
+  const style=relationshipStyles[group.kind];if(!style)continue;
+  const padding=28+Object.keys(relationshipStyles).indexOf(group.kind)*9+allRelationships().filter(g=>g.kind===group.kind).findIndex(g=>g.id===group.id)*27;
+  const points=convexHull(group.nodes.flatMap(id=>{const p=positions.get(id);return [{x:p.x-padding,y:p.y-padding},{x:p.x+p.w+padding,y:p.y-padding},{x:p.x+p.w+padding,y:p.y+p.h+padding},{x:p.x-padding,y:p.y+p.h+padding}];}));
+  const region=el('g',{class:'relationship-region','data-relationship-id':group.id,'data-kind':group.kind,'data-status':group.status});
+  region.append(el('path',{d:points.map((p,i)=>(i?'L':'M')+' '+p.x+' '+p.y).join(' ')+' Z',fill:style.color,'fill-opacity':.055,stroke:style.color,'stroke-width':1.8,'stroke-dasharray':group.status==='proved'?'':'2 6','stroke-linejoin':'round','stroke-linecap':'round','pointer-events':'none'}));
+  for(const route of paths){
+   const id=route.edge.original?.id||route.edge.id;if(!group.edges.includes(id))continue;
+   region.append(el('path',{class:'relationship-edge-accent','data-relationship-arrow':id,
+    d:route.points.map((p,i)=>(i?'L':'M')+' '+p.x+' '+p.y).join(' '),fill:'none',stroke:style.color,
+    'stroke-width':11,'stroke-opacity':.25,'pointer-events':'none'}));
+  }
+  const top=points.reduce((a,b)=>b.y<a.y||b.y===a.y&&b.x<a.x?b:a),tagLabel=style.label+(group.evidence?' · '+short(group.id):''),width=tagLabel.length*7+24;
+  const tag=el('g',{class:'relationship-tag',role:'button',tabindex:0,'aria-label':tagLabel+', hold or press Space to collapse, '+(group.status==='proved'?'proved property':group.evidence?'unproved property':'detected shape')});
+  tag.append(el('rect',{x:top.x,y:top.y-23,width,height:23,rx:5,fill:'#fcfcf8',stroke:style.color}));
+  tag.append(el('text',{x:top.x+12,y:top.y-7,fill:style.color,'font-family':'ui-sans-serif,system-ui','font-size':12},tagLabel));
+  tag.onpointerdown=event=>beginGesture(event,{relationship:group,regionTag:true},tag);
+  tag.onclick=event=>{if(!event||Date.now()>=suppressClickUntil)inspectRelationship(group);};tag.onkeydown=event=>{if(event.key==='Enter'){event.preventDefault();inspectRelationship(group);}else if(event.key===' '){event.preventDefault();collapseRelationship(group);}};
+  region.append(tag);layer.append(region);
+  const minX=Math.min(layoutBounds.x,...points.map(p=>p.x-12)),minY=Math.min(layoutBounds.y,top.y-30);
+  const maxX=Math.max(layoutBounds.x+layoutBounds.w,...points.map(p=>p.x+12),top.x+width+12),maxY=Math.max(layoutBounds.y+layoutBounds.h,...points.map(p=>p.y+12));
+  layoutBounds={x:minX,y:minY,w:maxX-minX,h:maxY-minY};
+ }
+ return layer;
+}
+const INITIAL_STRUCTURE_DEPTH=3;
+const expanded = new Set();
+const expandedMorphisms = new Set();
+let selected=null, zoom=1, pan={x:0,y:0};
+let layoutBounds={x:0,y:0,w:1100,h:680};
+const trail=[];
+const typeIndex=new Map([...data.nodes,...(data.internalTypes||[]),...(data.proofConstructions?.nodes||[])].map(node=>[node.id,node]));
+let gesture=null, suppressClickUntil=0;
+const svg=$('graph');
+function el(tag,attrs={},text){const e=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const [k,v] of Object.entries(attrs))e.setAttribute(k,v);if(text!==undefined)e.textContent=text;return e}
+let mathReady=false;
+const mathCache=new Map(), mathErrors=new Set();
+function graphLabel({text, latex, x, y, fontSize=16, maxWidth=170, center=false, className='node-title', color='#27423b', suffix=''}) {
+ if(latex && mathReady) {
+  try {
+   if(!mathCache.has(latex)) {
+    const image=window.MathJax.tex2svg(latex,{display:false}).querySelector('svg');
+    if(!image || image.querySelector('[data-mml-node="merror"]')) throw new Error('Invalid TeX');
+    mathCache.set(latex,image);
+   }
+   const image=mathCache.get(latex).cloneNode(true);
+   const [vx,vy,vw,vh]=image.getAttribute('viewBox').split(/\s+/).map(Number);
+   if(!(vw>0 && vh>0)) throw new Error('Empty TeX');
+   const scale=Math.min(fontSize/1000,maxWidth/vw);
+   const width=vw*scale, height=vh*scale;
+   const suffixWidth=suffix.length*6;
+   const left=center?x-(width+suffixWidth)/2:x;
+   image.setAttribute('x',left);image.setAttribute('y',y+vy*scale);
+   image.setAttribute('width',width);image.setAttribute('height',height);
+   image.removeAttribute('style');image.removeAttribute('role');image.removeAttribute('focusable');
+   const group=el('g',{class:'math-label','aria-label':text,color});
+   group.append(el('title',{},text+' — '+latex),image);
+   if(suffix)group.append(el('text',{x:left+width+4,y,class:'edge-label',fill:color},suffix));
+   return group;
+  } catch (_) { mathErrors.add(latex); }
+ }
+ return el('text',{x,y,'text-anchor':center?'middle':'start',class:className,fill:color},text+suffix);
+}
+function declarationLocation(d){return `${d.location.module}${d.location.line?':'+d.location.line:''}`}
+function describe(d){
+ if(d.typeExpression)return `<p class="small">Type used in ${esc(d.context)}</p><pre>${esc(d.signature)}</pre>${contextDetails(d)}`;
+ if(d.expression)return `<p class="small">${d.derived?esc(d.derived)+' This map is derived, not a source declaration.':'Elaborated expression in '+esc(d.context)+'. This is extracted code, not a new Lean declaration or a verbatim source fragment.'}</p><pre>${esc(d.expression)}</pre><h3>Type</h3><pre>${esc(d.signature)}</pre>${contextDetails(d)}`;
+ const code=d.source?.code;
+ return `${d.context?'<p class="small">Parameter in '+esc(d.context)+'</p>':''}${data.graphMode==='theoremContext'?'<div class="small">'+esc(d.name)+'</div>':''}<div class="proof"><div class="small">${esc(d.source?.file||declarationLocation(d))}${d.source?.file&&d.location.line?':'+d.location.line:''}</div>${code?'':'<div class="small">Signature — original source unavailable</div>'}<pre>${esc(code||d.signature)}</pre>${code&&data.graphMode==='theoremContext'?'<details><summary>Full Lean signature</summary><pre>'+esc(d.signature)+'</pre></details>':''}${contextDetails(d)}</div>`;
+}
+function contextDetails(d){
+ return d.localContext?.length?'<details><summary>Required local context</summary><pre>'+d.localContext.map(v=>esc(v.name+' : '+v.signature+(v.value?' := '+v.value:'')+(v.proof?'  -- proof/assumption':''))).join('\n')+'</pre></details>':'';
+}
+function lawCards(){
+ return (data.laws||[]).length?'<h3>Lean-checked laws · '+data.laws.length+'</h3>'+data.laws.map(law=>
+  '<details class="proof"><summary>'+ (law.status==='sorry'?'⚠ ':'✓ ') +esc(short(law.declaration.name))+'</summary>'+describe(law.declaration)+
+  '<div class="small">'+(law.status==='sorry'?'Depends on sorry.':'No sorry dependency.')+'</div>'+
+  (law.supporting||[]).map(d=>'<details><summary>'+esc(d.name)+'</summary>'+describe(d)+'</details>').join('')+'</details>').join(''):'';
+}
+function provenanceInfo(){
+ const p=data.provenance;if(!p)return '';
+ const label=esc(`${p.library} ${p.version} · ${p.revision.slice(0,12)}`);
+ const verification=p.verification?.startsWith('https://')?' · <a href="'+esc(p.verification)+'" target="_blank" rel="noreferrer">Verification report</a>':'';
+ return '<p class="small">Source: '+(p.source?.startsWith('https://github.com/')?'<a href="'+esc(p.source)+'" target="_blank" rel="noreferrer">'+label+'</a>':label)+verification+'</p>';
+}
+function constructionEdges(entry){
+ const edges=data.proofConstructions?.edges||[];
+ const related=id=>id===entry.focusTypeId||typeIndex.get(id)?.contextTypes?.includes(entry.focusTypeId);
+ return entry.focusTypeId?edges.filter(e=>related(e.source)||related(e.target)):edges;
+}
+function openConstructions(){
+ enterObject({id:'proof-constructions',entryType:'constructionView',label:'Proof constructions',cases:[],declaration:data.laws[0].declaration});
+}
+function intro(){
+ $('inspector').innerHTML=`<h2>${esc(data.title||data.scope)}</h2>${data.description?'<p>'+esc(data.description)+'</p>':''}${provenanceInfo()}${data.proofConstructions?.extractedCount?'<button id="openConstructions">Explore proof constructions</button>':''}<p>Select an object or arrow to inspect its Lean source.</p>${lawCards()}${data.diagnostics.length?data.diagnostics.map(x=>'<p class="small">'+esc(x)+'</p>').join(''):''}`;
+ if($('openConstructions'))$('openConstructions').onclick=openConstructions;
+}
+function membershipCards(nodeId,edgeId){
+ const memberships=(data.proofConstructions?.memberships||[]).filter(m=>nodeId?m.subtype===nodeId:m.construction===edgeId);
+ if(!memberships.length)return '';
+ return '<h3>Membership evidence</h3><p class="small">Evidence for particular values, not a claim about every value of the carrier.</p>'+memberships.map(m=>`<details class="proof membership" data-membership-status="${esc(m.status)}"><summary>${esc(m.value)} · ${m.status==='checked'?'proved in context':m.status==='sorry'?'contains sorry':'assumption'}</summary><p class="small">Subtype: ${esc(typeIndex.get(m.subtype)?.label||m.subtype)}</p>${describe(m.evidence)}</details>`).join('');
+}
+function inspectEdge(edge,branch){
+ selected=edge.id;
+ $('inspector').innerHTML=`<h2>${esc(edge.label||short(edge.name))}</h2>${edge.derived?'<p class="small">Derived composition · '+(edge.status==='missing'?'requires the missing structural map':edge.status==='sorry'?'depends on sorry':'uses existing maps')+'. This does not certify the scaffold’s universal property or create a Lean declaration.</p><h3>Original morphism</h3>'+describe(edge.composition.original.evidence)+'<h3>Structural morphism</h3>'+describe(edge.composition.structural.evidence):describe(edge.evidence)}${membershipCards(null,edge.id)}${edge.status==='sorry'?'<div class="badge sorry">Depends on sorry</div>'+edge.sorryPaths.map(p=>'<pre>'+p.map(esc).join(' → ')+'</pre>').join(''):''}${branch?'<details open><summary>Selected equation</summary><pre>'+esc(branch.declaration.signature)+'</pre></details>':''}`;
+ render();
+}
+function sourceType(entry) {
+ if(entry.entryType==='type'||entry.entryType==='constructionView'||entry.entryType==='subtypeView')return typeIndex.get(entry.id);
+ if(entry.entryType==='field')return typeIndex.get(entry.typeName);
+ return null;
+}
+function structureDescription(entry){
+ const type=sourceType(entry)||typeIndex.get(entry.ownerType),shape=CateyeScaffold.structure(type);
+ if(entry.entryType==='constructor'){
+  const fields=entry.declaration.fields||[];
+  return {kind:fields.some(f=>f.dependent)?'dependentProduct':'product',label:fields.length?fields.map(f=>f.signature).join(' × '):'Unit'};
+ }
+ return shape;
+}
+function structureCard(entry){
+ const shape=structureDescription(entry);if(!shape)return '';
+ const label=shape.kind==='coproduct'?'Coproduct':shape.kind==='dependentProduct'?'Dependent record':'Product';
+ return '<p class="small" data-type-structure="'+shape.kind+'">'+label+': '+esc(shape.label)+'</p>';
+}
+function typeEntry(node) {
+ const parts=node.kind==='structure'?(node.cases[0]?.fields||[]):node.cases;
+ return {...node,entryType:'type',label:['parameter','expressionType','placeholder'].includes(node.kind)?node.label:short(node.id),cases:parts};
+}
+function fieldEntry(field) {
+ const type=typeIndex.get(field.typeName);
+ return {...field,entryType:'field',label:field.name,declaration:field,
+   cases:type?(type.kind==='structure'?(type.cases[0]?.fields||[]):type.cases):[]};
+}
+function membersOf(entry) {
+ if(entry.entryType==='subtypeView')return [typeIndex.get(entry.id),typeIndex.get(entry.carrier)].filter(Boolean).map(typeEntry);
+ if(entry.entryType==='constructionView'){
+  const edges=constructionEdges(entry),ids=new Set(edges.flatMap(e=>[e.source,e.target]));
+  return (data.proofConstructions?.nodes||[]).filter(n=>ids.has(n.id)).map(typeEntry);
+ }
+ if(entry.entryType==='constructor')return (entry.declaration.fields||[]).map(fieldEntry);
+ const type=sourceType(entry);
+ if(!type)return [];
+ if(type.kind==='structure')return (type.cases[0]?.fields||[]).map(fieldEntry);
+ return type.cases.map(c=>({id:c.name,label:short(c.name),entryType:'constructor',
+   declaration:c,cases:c.fields||[],ownerType:type.id}));
+}
+// Root object is level 1. Cases/fields form levels 2 and 3; deeper
+// structure remains collapsed and can be entered without changing arrow meaning.
+function structureRows(node){
+ const rows=[];
+ function visit(entry,depth,path){
+  if(depth>=INITIAL_STRUCTURE_DEPTH)return;
+  for(const child of membersOf(entry)){
+   const next=[...path,child],children=membersOf(child);
+   rows.push({entry:child,depth:depth+1,path:next,collapsed:depth+1===INITIAL_STRUCTURE_DEPTH&&children.length>0});
+   visit(child,depth+1,next);
+  }
+ }
+ if(expanded.has(node.id))visit(node,1,[]);
+ return rows;
+}
+function initializeStructure(){
+ expanded.clear();
+ visibleNodes().filter(node=>membersOf(node).length).forEach(node=>expanded.add(node.id));
+}
+function enterStructure(root,path){
+ enterObject(root);
+ for(const entry of path)enterObject(entry);
+}
+function visibleNodes() {
+ if(trail.length)return membersOf(trail.at(-1).entry);
+ const hidden=new Set([...collapsedRelationships.values()].flatMap(group=>group.nodes));
+ return [...data.nodes.filter(node=>!hidden.has(node.id)).map(typeEntry),
+  ...[...collapsedRelationships.values()].map(group=>({id:'relationship:'+group.id,
+   label:relationshipStyles[group.kind].label+' · '+short(group.id),relationship:group,
+   entryType:'relationship',cases:[],declaration:group.evidence||{name:group.id,signature:group.reason,location:{module:data.scope}}}))];
+}
+function currentEdges(){const entry=trail.at(-1)?.entry;if(entry?.entryType==='subtypeView')return (data.proofConstructions?.edges||[]).filter(e=>e.source===entry.id&&e.target===entry.carrier);return entry?.entryType==='constructionView'?constructionEdges(entry):data.edges;}
+function filteredEdges() {
+ const query=$('search').value.toLowerCase();
+ return currentEdges().filter(e=>e.kind==='function'&&
+   (!query||[e.id,e.name,e.source,e.target].some(x=>x.toLowerCase().includes(query))));
+}
+function visibleEdges(nodes) {
+ const edges=filteredEdges();
+ if(!trail.length){
+  const owners=new Map();for(const group of collapsedRelationships.values())for(const id of group.nodes)owners.set(id,'relationship:'+group.id);
+  return edges.flatMap(edge=>{
+   const source=owners.get(edge.source)||edge.source,target=owners.get(edge.target)||edge.target;
+   if(source===target&&(owners.has(edge.source)||owners.has(edge.target)))return [];
+   return source===edge.source&&target===edge.target?[edge]:[{...edge,source,target,original:edge}];
+  });
+ }
+ if(['constructionView','subtypeView'].includes(trail.at(-1).entry.entryType))return edges;
+ const type=sourceType(trail.at(-1).entry);
+ if(!type || type.kind==='structure')return [];
+ const ids=new Set(nodes.map(n=>n.id));
+ // Only equation branches whose endpoints are both inside this type are internal arrows.
+ return edges.filter(e=>e.source===type.id&&e.target===type.id).flatMap(edge=>
+   edge.methods.flatMap(m=>m.equations).filter(q=>ids.has(q.sourceCase)&&ids.has(q.targetCase)).map(branch=>
+     ({...edge,id:edge.id+'::'+branch.declaration.name,source:branch.sourceCase,target:branch.targetCase,
+       original:edge,branch,methods:[]})));
+}
+function captureView() {
+ return {expanded:[...expanded],morphisms:[...expandedMorphisms],selected,zoom,pan:{...pan},query:$('search').value};
+}
+function restoreView(state) {
+ expanded.clear();state.expanded.forEach(id=>expanded.add(id));
+ expandedMorphisms.clear();state.morphisms.forEach(id=>expandedMorphisms.add(id));
+ selected=state.selected;zoom=state.zoom;pan={...state.pan};
+ $('search').value=state.query;
+}
+function enterObject(entry) {
+ if(entry.scaffoldRole){$('lensDraft').querySelector(`[data-draft-select="${entry.scaffoldRole}"]`)?.focus();return;}
+ if(entry.relationship){expandRelationship(entry.relationship);return;}
+ if(entry.subtypeOrigin){if(trail.at(-1)?.entry.entryType==='subtypeView'&&trail.at(-1).entry.id===entry.id){inspectNode(entry);return;}entry={...entry,entryType:'subtypeView'};}
+ if(!trail.length&&entry.kind==='parameter'&&data.proofConstructions?.extractedCount)entry={...entry,entryType:'constructionView',focusTypeId:entry.id,label:entry.label+' · proof constructions'};
+ cancelGesture();
+ trail.push({entry,saved:captureView()});
+ expanded.clear();expandedMorphisms.clear();selected=null;zoom=1;pan={x:0,y:0};$('search').value='';
+ initializeStructure();render();inspectNode(entry);
+ (svg.querySelector('.graph-node')||$('breadcrumbs').querySelector(`button[data-depth="${trail.length-1}"]`))?.focus?.();
+}
+function goToDepth(depth) {
+ if(depth<0||depth>=trail.length)return;
+ const returningId=trail[depth].entry.id;
+ cancelGesture();const previous=trail[depth].saved;trail.splice(depth);restoreView(previous);
+ render();if(trail.length)inspectNode(trail.at(-1).entry);else intro();
+ [...svg.querySelectorAll('.graph-node')].find(n=>n.getAttribute('data-object-id')===returningId)?.focus?.();
+}
+function renderBreadcrumbs() {
+ const ol=document.createElement('ol');
+ const items=[{label:data.title||data.scope,depth:0},...trail.map((frame,i)=>({label:frame.entry.label,depth:i+1}))];
+ items.forEach(({label,depth})=>{
+  const li=document.createElement('li');
+  if(depth){const separator=document.createElement('span');separator.className='separator';separator.textContent='/';separator.setAttribute('aria-hidden','true');li.append(separator);}
+  const current=depth===trail.length;
+  const item=document.createElement(current?'span':'button');item.textContent=label;item.title=label;
+  item.setAttribute('data-depth',depth);
+  if(current){
+   item.setAttribute('aria-current','page');item.className='current-crumb';
+   const entry=trail.at(-1)?.entry;
+   if(entry?.declaration.latex&&mathReady){
+    const width=labelWidth(entry.label,entry.declaration.latex,22,220)+8;
+    const labelSvg=el('svg',{viewBox:`0 0 ${width} 32`,width,height:32,'aria-label':entry.label});
+    labelSvg.append(graphLabel({text:entry.label,latex:entry.declaration.latex,x:4,y:24,fontSize:22,maxWidth:220}));
+    item.replaceChildren(labelSvg);
+   }
+  }else item.onclick=()=>goToDepth(depth);
+  li.append(item);ol.append(li);
+ });
+ $('breadcrumbs').replaceChildren(ol);
+}
+function followObject(id) {
+ const node=typeIndex.get(id);if(!node)return;
+ // Relationships lead to peer objects, rather than pretending the target is contained in the source.
+ if(trail.length)goToDepth(0);
+ enterObject(typeEntry(node));
+}
+function morphismList(node) {
+ const id=sourceType(node)?.id||node.ownerType;
+ if(!id)return '';
+ return [['Incoming',e=>e.target===id,'source'],['Outgoing',e=>e.source===id,'target']].map(([heading,match,other])=>{
+  const edges=currentEdges().filter(match);
+  return '<h3>'+heading+'</h3>'+(edges.length?edges.map(edge=>{
+   const equations=edge.methods.flatMap(m=>m.equations);
+   return `<details class="morphism proof" data-morphism="${esc(edge.id)}" ${expandedMorphisms.has(edge.id)?'open':''}><summary>${esc(short(edge.name))}${edge.status==='sorry'?' ⚠':''}</summary>
+    <p><a href="#" data-follow="${esc(edge[other])}">${heading==='Incoming'?'From':'To'} ${esc(short(edge[other]))}</a></p>
+    ${describe(edge.evidence)}${equations.map(q=>'<details><summary>'+esc(short(q.declaration.name))+'</summary><pre>'+esc(q.declaration.signature)+'</pre></details>').join('')}${equations.length?'':'<p class="small">No exported case equations.</p>'}</details>`;
+  }).join(''):'<p class="small">None exported.</p>');
+ }).join('');
+}
+function inspectNode(node) {
+ $('inspector').innerHTML=node.entryType==='constructionView'?`<h2>${esc(node.label)}</h2><p>Types and function expressions used in this proof, not components of the original space. Click an arrow to inspect its expression and local assumptions.</p>${(data.proofConstructions.diagnostics||[]).map(message=>'<p class="small">'+esc(message)+'</p>').join('')}${morphismList(node)}`:`<h2>${esc(node.label)}</h2>${node.subtypeOrigin?'<p class="small">'+(node.subtypeOrigin==='explicit'?'Explicit Subtype found in Lean code.':'Derived subtype view of a predicate; no new declaration was added.')+'</p>':''}${structureCard(node)}${describe(node.declaration)}${membershipCards(node.id,null)}${morphismList(node)}`;
+ $('inspector').querySelectorAll('[data-follow]').forEach(link=>link.onclick=event=>{event.preventDefault();followObject(link.dataset.follow);});
+ $('inspector').querySelectorAll('[data-morphism]').forEach(details=>details.ontoggle=()=>{
+  const id=details.dataset.morphism;
+  const changed=details.open!==expandedMorphisms.has(id);
+  if(details.open)expandedMorphisms.add(id);else expandedMorphisms.delete(id);
+  if(changed){
+   $('inspector').querySelectorAll('[data-morphism]').forEach(peer=>{if(peer.dataset.morphism===id)peer.open=details.open;});
+   render();
+  }
+ });
+}
+function toggleMorphism(edge) {
+ expandedMorphisms.has(edge.id)?expandedMorphisms.delete(edge.id):expandedMorphisms.add(edge.id);
+ inspectEdge(edge);
+}
+function toggleNode(node) {
+ if(node.scaffoldRole){enterObject(node);return;}
+ if(node.relationship){expandRelationship(node.relationship);return;}
+ if(node.cases.length){
+  if(expanded.has(node.id)){
+   expanded.delete(node.id);
+   // Closing an object also closes explicitly expanded incident morphisms.
+   for(const edge of data.edges)if(edge.source===node.id||edge.target===node.id)expandedMorphisms.delete(edge.id);
+  }else expanded.add(node.id);
+  render();
+ }
+ inspectNode(node);
+}
+function viewBox() {
+ return {x:layoutBounds.x+(layoutBounds.w-layoutBounds.w/zoom)/2+pan.x,
+   y:layoutBounds.y+(layoutBounds.h-layoutBounds.h/zoom)/2+pan.y,w:layoutBounds.w/zoom,h:layoutBounds.h/zoom};
+}
+function updateViewport() {
+ const box=viewBox();svg.setAttribute('viewBox',`${box.x} ${box.y} ${box.w} ${box.h}`);
+}
+function viewportMetrics() {
+ const rect=svg.getBoundingClientRect(),box=viewBox();
+ const width=rect.width||svg.clientWidth||1100,height=rect.height||svg.clientHeight||680;
+ const scale=Math.min(width/box.w,height/box.h);
+ return {rect,box,scale,left:(width-box.w*scale)/2,top:(height-box.h*scale)/2};
+}
+function zoomAt(factor,clientX,clientY) {
+ const {rect,box,scale,left,top}=viewportMetrics();
+ const fx=clientX===undefined?.5:(clientX-rect.left-left)/(box.w*scale);
+ const fy=clientY===undefined?.5:(clientY-rect.top-top)/(box.h*scale);
+ const anchor={x:box.x+fx*box.w,y:box.y+fy*box.h};
+ zoom=Math.max(.25,Math.min(4,zoom*factor));
+ pan={x:anchor.x-fx*layoutBounds.w/zoom-layoutBounds.x-(layoutBounds.w-layoutBounds.w/zoom)/2,
+      y:anchor.y-fy*layoutBounds.h/zoom-layoutBounds.y-(layoutBounds.h-layoutBounds.h/zoom)/2};
+ updateViewport();
+}
+svg.addEventListener('wheel',event=>{
+ event.preventDefault();const delta=event.deltaY*(event.deltaMode===1?16:event.deltaMode===2?400:1);
+ zoomAt(Math.exp(-Math.max(-300,Math.min(300,delta))*.002),event.clientX,event.clientY);
+},{passive:false});
+function cancelGesture() {
+ if(!gesture)return;
+ const previous=gesture;gesture=null;suppressClickUntil=Date.now()+700;
+ clearTimeout(previous.timer);previous.element.classList.remove('holding');svg.classList.remove('panning');
+ if(svg.hasPointerCapture?.(previous.pointerId))svg.releasePointerCapture(previous.pointerId);
+}
+function beginGesture(event,node,element) {
+ if(event.button!==undefined&&event.button!==0 || event.isPrimary===false)return;
+ cancelGesture();event.preventDefault();suppressClickUntil=Infinity;
+ const current={node,element,pointerId:event.pointerId,x:event.clientX,y:event.clientY,held:false,cancelled:false,
+  startPan:{...pan},scale:viewportMetrics().scale,dragging:false};
+ gesture=current;if(node)element.classList.add('holding');svg.setPointerCapture?.(event.pointerId);
+ if(node)current.timer=setTimeout(()=>{
+  if(gesture!==current||current.cancelled)return;
+  current.held=true;if(node.relationship&&node.regionTag)collapseRelationship(node.relationship);else if(node.morphism)toggleMorphism(node.morphism);else toggleNode(node);
+ },550);
+}
+svg.onpointerdown=event=>{
+ if(event.target?.closest?.('.graph-node,.edge,.edge-caption,.structure-entry,.relationship-tag'))return;
+ beginGesture(event,null,svg);
+};
+svg.onpointermove=event=>{
+ if(!gesture||event.pointerId!==gesture.pointerId)return;
+ const dx=event.clientX-gesture.x,dy=event.clientY-gesture.y;
+ if(gesture.dragging||Math.hypot(dx,dy)>8){
+  gesture.cancelled=true;gesture.dragging=true;clearTimeout(gesture.timer);gesture.element.classList.remove('holding');
+  if(lensDraft&&gesture.node&&!gesture.node.regionTag){
+   gesture.assigning=true;
+   document.querySelectorAll('.drop-target').forEach(el=>el.classList.remove('drop-target'));
+   document.elementFromPoint?.(event.clientX,event.clientY)?.closest?.('[data-draft-slot]')?.classList.add('drop-target');
+   return;
+  }
+  svg.classList.add('panning');pan={x:gesture.startPan.x-dx/gesture.scale,y:gesture.startPan.y-dy/gesture.scale};updateViewport();
+ }
+};
+svg.onpointerup=event=>{
+ if(!gesture||event.pointerId!==gesture.pointerId)return;
+ const current=gesture;
+ const slot=current.assigning?document.elementFromPoint?.(event.clientX,event.clientY)?.closest?.('[data-draft-slot]'):null;
+ document.querySelectorAll('.drop-target').forEach(el=>el.classList.remove('drop-target'));
+ cancelGesture();
+ if(slot){assignDraft(slot.dataset.draftSlot,current.node.morphism?.id||current.node.id);return;}
+suppressClickUntil=current.node||current.dragging?Date.now()+700:0;
+ event.preventDefault();if(current.node&&!current.held&&!current.cancelled){if(current.node.regionTag)inspectRelationship(current.node.relationship);else if(current.node.morphism)inspectEdge(current.node.morphism,current.node.branch);else enterObject(current.node);}
+};
+svg.onpointercancel=()=>{cancelGesture();suppressClickUntil=Date.now()+700;};
+svg.onlostpointercapture=()=>{if(gesture){cancelGesture();suppressClickUntil=Date.now()+700;}};
+window.addEventListener('blur',()=>{cancelGesture();suppressClickUntil=Date.now()+700;});
+svg.onkeydown=event=>{if(event.key==='Escape'){event.preventDefault();cancelGesture();goToDepth(trail.length-1);}};
+function edgeLabel(edge){const label=(edge.label||short(edge.name)).replace(/\s+/g,' ');return label.length>44?label.slice(0,41)+'…':label;}
+function labelWidth(text,latex,fontSize=15,max=130) {
+ if(latex&&mathReady){
+  graphLabel({text,latex,x:0,y:0,fontSize,maxWidth:max});
+  const cached=mathCache.get(latex);
+  if(cached)return Math.min(max,Number(cached.getAttribute('viewBox').split(/\s+/)[2])*fontSize/1000);
+ }
+ return Math.min(200,text.length*7);
+}
+function render(){
+ const nodes=visibleNodes(),edges=visibleEdges(nodes);
+ scaffoldGraph(nodes,edges);
+ const byId=new Map(nodes.map(n=>[n.id,n]));
+ const rowsByNode=new Map(nodes.map(n=>[n.id,structureRows(n)]));
+ renderBreadcrumbs();
+ const routes=[];
+ for(const edge of edges){
+  const source=byId.get(edge.source),target=byId.get(edge.target);if(!source||!target)continue;
+  const eqs=edge.methods.flatMap(m=>m.equations);
+  const mapped=eqs.filter(q=>(expanded.has(source.id)&&source.cases.some(c=>c.name===q.sourceCase))||(expanded.has(target.id)&&target.cases.some(c=>c.name===q.targetCase)));
+  const branches=edge.branch?[edge.branch]:expandedMorphisms.has(edge.id)&&eqs.length?eqs:mapped.length?[...mapped,...(eqs.some(q=>!mapped.includes(q))?[null]:[])]:[null];
+  const offset=(node,ctor)=>{const i=rowsByNode.get(node.id).findIndex(row=>row.depth===2&&(row.entry.id===ctor||row.entry.declaration.name===ctor));return i>=0?95+i*34:null;};
+  const visibleBranches=[];
+  for(const branch of branches){
+   const sourceOffset=offset(source,branch?.sourceCase),targetOffset=offset(target,branch?.targetCase);
+   // Automatic expansion only distinguishes endpoints that are actually visible.
+   // Explicit morphism expansion may still show individual equations on demand.
+   const existing=!expandedMorphisms.has(edge.id)&&!edge.branch&&visibleBranches.find(route=>
+    route.sourceOffset===sourceOffset&&route.targetOffset===targetOffset);
+   if(existing)existing.branch=null;
+   else visibleBranches.push({branch,sourceOffset,targetOffset});
+  }
+  visibleBranches.forEach(({branch,sourceOffset,targetOffset},i)=>{
+   const suffix=branch?' · '+short(branch.declaration.name):'';
+   routes.push({id:edge.id+'::route:'+i,source:edge.source,target:edge.target,edge,branch,suffix,
+    sourceOffset,targetOffset,
+    labelWidth:labelWidth(edgeLabel(edge),edge.latex)+suffix.length*6+16});
+  });
+ }
+ const geometry=window.CateyeLayout.layout(nodes.map(n=>({id:n.id,w:expanded.has(n.id)?245:Math.max(150,labelWidth(n.label,n.declaration.latex,23,170)+40),h:78+(expanded.has(n.id)?rowsByNode.get(n.id).length*34+12:0)})),routes);
+ layoutBounds=geometry.bounds;const positions=geometry.positions;
+ svg.replaceChildren();
+ const regions=relationshipRegions(positions,edges,geometry.paths);
+ svg.append(regions);const draftRegion=scaffoldRegion(positions);if(draftRegion)svg.append(draftRegion);updateViewport();
+ const defs=el('defs');for(const [name,color]of [['checked','#358d78'],['sorry','#bd8c21'],['missing','#bc423b']]){const m=el('marker',{id:name,viewBox:'0 0 10 10',refX:9,refY:5,markerWidth:7,markerHeight:7,orient:'auto-start-reverse'});m.append(el('path',{d:'M 0 0 L 10 5 L 0 10 z',fill:color}));defs.append(m)}svg.append(defs);
+ const path=[data.scope,...trail.map(f=>f.entry.label)].join(' / ');
+ svg.append(el('title',{},path));svg.setAttribute('aria-label',path);
+ const captions=el('g',{class:'edge-captions'});
+ for(const route of geometry.paths){
+  const {edge,branch}=route,color=edge.status==='missing'?'#bc423b':edge.status==='sorry'?'#b58317':'#358d78';
+  const d=route.points.map((p,i)=>(i?'L':'M')+' '+p.x+' '+p.y).join(' ');
+  const g=el('g',{class:'edge','data-scaffold-status':edge.scaffold?edge.status:'','data-derived-composition':edge.derived?'true':'','data-structural-map':edge.structural?'true':'',tabindex:0,role:'button','aria-expanded':expandedMorphisms.has(edge.original?.id||edge.id),'aria-label':`${edge.id}; hold or press Space to expand equations${edge.status==='sorry'?', depends on sorry':''}`});
+  g.append(el('path',{d,fill:'none',stroke:'transparent','stroke-width':18}));
+  g.append(el('path',{d,class:'edge-halo',fill:'none',stroke:'#f6f7f3','stroke-width':6,'stroke-linejoin':'round'}));
+  g.append(el('path',{d,class:'line',fill:'none',stroke:color,'stroke-width':selected===(edge.original?.id||edge.id)?2.5:1.6,'stroke-linejoin':'round','stroke-dasharray':edge.status==='missing'?'3 5':edge.status==='sorry'?'6 5':'','marker-end':`url(#${edge.status})`}));
+  const activate=event=>{if(!event||Date.now()>=suppressClickUntil)inspectEdge(edge.original||edge,branch);};
+  const gestureEntry={morphism:edge.original||edge,branch};
+  g.onpointerdown=event=>beginGesture(event,gestureEntry,g);
+  g.onclick=activate;g.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();inspectEdge(edge.original||edge,branch)}else if(e.key===' '){e.preventDefault();toggleMorphism(edge.original||edge)}};
+  svg.append(g);
+  const caption=el('g',{class:'edge-caption',style:'cursor:pointer',tabindex:0,role:'button','aria-label':edge.name+'; inspect morphism'}),box=route.labelBox;
+  caption.append(el('title',{},edge.name+'\n'+edge.evidence.signature));
+  caption.append(el('rect',{x:box.x,y:box.y,width:box.w,height:box.h,rx:3,fill:'#f6f7f3','fill-opacity':.96}));
+  caption.append(graphLabel({text:edgeLabel(edge),latex:edge.latex,x:route.label.x,y:route.label.y,fontSize:15,maxWidth:130,center:true,className:'edge-label',color,suffix:route.suffix}));
+  const emphasize=active=>{g.classList.toggle('is-emphasized',active);caption.classList.toggle('is-emphasized',active);};
+  const selectedRoute=selected===(edge.original?.id||edge.id);
+  g.classList.toggle('is-selected',selectedRoute);caption.classList.toggle('is-selected',selectedRoute);
+  g.setAttribute('data-route-id',route.id);caption.setAttribute('data-route-id',route.id);
+  for(const target of [g,caption]){
+   target.onpointerenter=()=>emphasize(true);target.onpointerleave=()=>emphasize(false);
+   target.onfocus=()=>emphasize(true);target.onblur=()=>emphasize(false);
+  }
+  caption.onpointerdown=event=>beginGesture(event,gestureEntry,caption);caption.onclick=activate;caption.onkeydown=g.onkeydown;captions.append(caption);
+ }
+ svg.append(captions);
+ for(const n of nodes) {
+  const p=positions.get(n.id);
+  const g=el('g',{class:'graph-node',tabindex:0,role:'button','data-object-id':n.id,'data-draft-slot':n.scaffoldRole||'',
+    'aria-label':n.relationship?`${n.label}, collapsed relationship; click or press Space to expand`:`${n.label}, enter internals; hold or press Space to expand in context`,'aria-expanded':expanded.has(n.id),'data-relationship-node':n.relationship?.id||'','data-type-structure':structureDescription(n)?.kind||''});
+  g.append(el('rect',{x:p.x,y:p.y,width:p.w,height:p.h,rx:9,fill:'#fcfdf8',stroke:n.placeholder?(n.status==='sorry'?'#b58317':'#bc423b'):n.scaffoldRole&&n.scaffoldRole!=='pair'?'#bc423b':n.relationship?relationshipStyles[n.relationship.kind].color:'#a6bdae','stroke-width':n.relationship?2:1.3,'stroke-dasharray':n.relationship&&n.relationship.status!=='proved'?'2 6':''}));
+  g.append(graphLabel({text:n.kind==='expressionType'&&n.label.length>28?n.label.slice(0,25)+'…':n.label,latex:n.declaration.latex,x:p.x+p.w/2,y:p.y+46,fontSize:23,maxWidth:p.w-38,center:true}));
+  const shape=structureDescription(n);
+  if(shape&&expanded.has(n.id))g.append(el('text',{x:p.x+16,y:p.y+67,class:'node-meta','data-structure-label':shape.kind},shape.kind==='coproduct'?'Coproduct (+)':shape.kind==='dependentProduct'?'Dependent record':'Product (×)'));
+  rowsByNode.get(n.id).forEach((row,i)=>{
+   const c=row.entry,indent=(row.depth-2)*18;
+   const entry=el('g',{class:'structure-entry',role:'button',tabindex:0,'data-entry-id':c.id,'data-entry-depth':row.depth,'data-type-structure':structureDescription(c)?.kind||'',
+    'aria-expanded':!row.collapsed&&membersOf(c).length>0,'aria-label':c.label+(row.collapsed?', deeper structure collapsed':'')+', enter internals'});
+   entry.append(el('rect',{x:p.x+12+indent,y:p.y+75+i*34,width:p.w-24-indent,height:33,fill:'#fcfdf8','fill-opacity':.001}));
+   entry.append(el('line',{x1:p.x+12+indent,x2:p.x+p.w-12,y1:p.y+74+i*34,y2:p.y+74+i*34,stroke:'#e0e8dc'}));
+   const payload=c.entryType==='constructor'?structureDescription(c):null;
+   const payloadLabel=payload?(payload.label.length>28?payload.label.slice(0,25)+'…':payload.label):'';
+   entry.append(graphLabel({text:c.label,latex:c.declaration.latex,suffix:payload?' : '+payloadLabel:'',x:p.x+18+indent,y:p.y+99+i*34,fontSize:16,maxWidth:p.w-65-indent,className:'case-text'}));
+   if(row.collapsed)entry.append(el('text',{x:p.x+p.w-30,y:p.y+99+i*34,class:'node-meta'},'…'));
+   entry.onpointerdown=event=>event.stopPropagation();
+   entry.onclick=event=>{event?.stopPropagation?.();enterStructure(n,row.path);};
+   entry.onkeydown=event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();event.stopPropagation();enterStructure(n,row.path);}};
+   g.append(entry);
+  });
+  g.ondragover=event=>event.preventDefault();
+  g.ondrop=event=>{
+   event.preventDefault();event.stopPropagation();
+   const kind=event.dataTransfer.getData('application/x-cateye-template');
+   if(relationshipStyles[kind]&&!n.relationship&&!n.scaffoldRole)newRelationship(kind,n.id);
+   else if(n.scaffoldRole&&n.scaffoldRole!=='pair')assignDraft(n.scaffoldRole,event.dataTransfer.getData('application/x-cateye-object'));
+  };
+  g.onpointerdown=event=>beginGesture(event,n,g);
+  g.onclick=event=>{if(!event||Date.now()>=suppressClickUntil)enterObject(n);};
+  g.onkeydown=event=>{
+   if(event.key==='Enter'){event.preventDefault();enterObject(n);}
+   else if(event.key===' '){event.preventDefault();toggleNode(n);}
+  };
+  svg.append(g);
+ }
+ if(!nodes.length)svg.append(el('text',{x:layoutBounds.x+layoutBounds.w/2,y:layoutBounds.y+layoutBounds.h/2,'text-anchor':'middle',class:'empty-note'},trail.length?'No further exported internal structure.':'No supported functions or types in the selected project modules.'));
+ $('notice').textContent=mathErrors.size?'Some TeX labels could not be rendered; showing Lean names.':edges.length?'':trail.length?'No internal arrows match this view; external relationships remain in the parent diagram.':'No arrows match this view or filter.';
+}
+$('saveSvg').onclick=async()=>{
+ const button=$('saveSvg');button.disabled=true;
+ try{
+  const snapshot=svg.cloneNode(true);
+  snapshot.setAttribute('xmlns','http://www.w3.org/2000/svg');
+  snapshot.setAttribute('width',Math.round(svg.clientWidth));
+  snapshot.setAttribute('height',Math.round(svg.clientHeight));
+  snapshot.removeAttribute('id');snapshot.removeAttribute('role');
+  // Inline computed presentation styles so the SVG looks the same outside this page.
+  const original=[svg,...svg.querySelectorAll('*')],copies=[snapshot,...snapshot.querySelectorAll('*')];
+  const properties=['color','fill','stroke','stroke-width','stroke-dasharray','stroke-linejoin','stroke-linecap','font-family','font-size','font-weight','letter-spacing','paint-order','text-anchor','opacity','visibility'];
+  original.forEach((node,i)=>{const style=getComputedStyle(node);for(const key of properties)copies[i].style.setProperty(key,style.getPropertyValue(key))});
+  const [viewX,viewY,viewWidth,viewHeight]=snapshot.getAttribute('viewBox').split(/\s+/).map(Number);
+  const background=el('rect',{x:viewX,y:viewY,width:viewWidth,height:viewHeight,fill:'#f6f7f3'});
+  snapshot.insertBefore(background,snapshot.firstChild);
+  const source='<?xml version="1.0" encoding="UTF-8"?>\n'+new XMLSerializer().serializeToString(snapshot);
+  if(canSave()){
+   const response=await fetch('/export-svg',{method:'POST',headers:{'Content-Type':'image/svg+xml','X-Cateye-Token':saveToken},body:source});
+   const result=await response.json();if(!response.ok)throw new Error(result.error||'Save failed');
+   $('notice').textContent='Saved '+result.file;
+  }else{
+   const url=URL.createObjectURL(new Blob([source],{type:'image/svg+xml'}));
+   const link=document.createElement('a');link.href=url;link.download='cateye.svg';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+   $('notice').textContent='SVG download started.';
+  }
+ }catch(error){$('notice').textContent='Could not save SVG: '+error.message}
+ finally{button.disabled=false}
+};
+document.addEventListener('click',event=>{if(!$('relationshipPicker').contains(event.target))$('relationshipPicker').open=false;});
+document.addEventListener('keydown',event=>{if(event.key==='Escape')$('relationshipPicker').open=false;});
+$('undoEdit').onclick=undoEdit;$('redoEdit').onclick=redoEdit;
+document.addEventListener('keydown',event=>{
+ if(!(event.metaKey||event.ctrlKey)||event.altKey||event.target?.closest?.('input,textarea,select,[contenteditable="true"]'))return;
+ if(event.key.toLowerCase()==='z'){event.preventDefault();event.shiftKey?redoEdit():undoEdit();}
+ else if(event.ctrlKey&&event.key.toLowerCase()==='y'){event.preventDefault();redoEdit();}
+});
+$('search').oninput=render;
+$('reset').onclick=()=>{cancelGesture();trail.length=0;collapsedRelationships.clear();expanded.clear();expandedMorphisms.clear();selected=null;zoom=1;pan={x:0,y:0};$('search').value='';initializeStructure();intro();render();};
+initializeStructure();relationshipControls();
+$('zoomIn').onclick=()=>zoomAt(1.2);$('zoomOut').onclick=()=>zoomAt(1/1.2);intro();render();
+if(demoList.length){
+ $('demoPicker').hidden=false;
+ if(projectGraph){const option=document.createElement('option');option.value='__project__';option.textContent='Current project · '+(projectGraph.title||projectGraph.scope);option.selected=true;$('demoSelect').append(option);}
+ demoList.forEach((entry,i)=>{const option=document.createElement('option');option.value=entry.id;option.textContent=entry.title;option.selected=!projectGraph&&i===0;$('demoSelect').append(option);});
+ $('demoSelect').onchange=()=>{
+  const entry=demoList.find(d=>d.id===$('demoSelect').value);
+  const next=$('demoSelect').value==='__project__'?projectGraph:entry?demoGraph(entry):null;if(!next)return;
+  cancelGesture();editHistory.past=[];editHistory.future=[];lensDraft=null;renderDraft();data=next;typeIndex.clear();
+  [...data.nodes,...(data.internalTypes||[]),...(data.proofConstructions?.nodes||[])].forEach(node=>typeIndex.set(node.id,node));
+  mathErrors.clear();relationshipControls();
+  $('reset').onclick();
+ };
+}
+const ready=window.MathJax?.startup?.promise;
+if(ready)ready.then(()=>{mathReady=true;render();}).catch(()=>{
+ $('notice').textContent='Math rendering failed; showing Lean names.';
+}).finally(()=>{$('saveSvg').disabled=false;});
+else {$('saveSvg').disabled=false;$('notice').textContent='Math renderer unavailable; showing Lean names.';}
+})();
+</script>
+</body></html>

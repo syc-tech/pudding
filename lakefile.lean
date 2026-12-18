@@ -159,3 +159,91 @@ lean_lib TestSupport where
 lean_exe upgradeTests where
   root := `UpgradeTests
   srcDir := "tests"
+
+/-! ## Pudding Cups
+
+The peer-to-peer workspace in `pudding-cups/`. Its runtime is Python that the Lean launcher carries inside
+the executable, plus one C file for encrypted replication. -/
+
+/-- Encryption for Pudding Cups replicas, over the vendored libhydrogen. -/
+target cupsCrypto pkg : FilePath := do
+  let src ← inputTextFile (pkg.dir / "pudding-cups" / "crypto" / "box.c")
+  let vendor ← inputTextFile (pkg.dir / "pudding-cups" / "crypto" / "vendor" / "hydrogen.c")
+  let inputs ← (Job.collectArray #[src, vendor]).mapM fun files => pure files[0]!
+  let cc ← if System.Platform.isWindows then getLeanCc else pure ("cc" : FilePath)
+  buildO (pkg.buildDir / "pudding-cups" / "crypto" / "box.o") inputs #[] #["-O2"] cc
+
+/-- The files `PuddingCupsRuntime` reads with `include_str`, relative to `pudding-cups/`. Lake does not see
+`include_str`, so the runtime depends on this target to be rebuilt when one of them changes. -/
+def cupsEmbedded : Array FilePath := #[
+  "pudding_cups.py", "cup_events.py", "cup_git.py", "history.py", "replication.py", "groups.py",
+  "bounties.py", "node_ui.py", "clients.py", "tui.py",
+  "ui/index.html", "ui/app.js", "ui/event-channel.js", "ui/style.css",
+  "ui/vendor/katex.min.js", "ui/vendor/markdown-it.min.js", "ui/vendor/KATEX-LICENSE",
+  "ui/vendor/MARKDOWN-IT-LICENSE", "crypto/vendor/LICENSE",
+  "desktop/Cargo.lock", "desktop/Cargo.toml", "desktop/tauri.conf.json", "desktop/build.rs",
+  "desktop/src/main.rs", "desktop/icon.hex"]
+
+target cupsSources pkg : Unit := do
+  let files ← cupsEmbedded.mapM fun name => inputTextFile (pkg.dir / "pudding-cups" / name)
+  let toolchain ← inputTextFile (pkg.dir / "lean-toolchain")
+  (Job.collectArray (files.push toolchain)).mapM fun _ => pure ()
+
+lean_lib PuddingCupsRuntime where
+  srcDir := "pudding-cups"
+  moreLinkObjs := #[cupsCrypto]
+  needs := #[`@/cupsSources]
+
+lean_lib CupTask where
+  srcDir := "pudding-cups"
+
+/-- What the Pudding Cups programs share. -/
+lean_lib CupsProgram where
+  srcDir := "pudding-cups"
+  needs := #[`@/cupsSources]
+
+lean_exe «pudding-cups» where
+  root := `CupsMain
+  srcDir := "pudding-cups"
+  needs := #[`@/cupsSources]
+  moreLinkArgs := if System.Platform.isWindows then #["-ladvapi32"] else #[]
+
+/-- Git's helper for `cup://` remotes: a checkout of one cup. -/
+lean_exe «git-remote-cup» where
+  root := `GitRemoteCup
+  srcDir := "pudding-cups"
+  needs := #[`@/cupsSources]
+  moreLinkArgs := if System.Platform.isWindows then #["-ladvapi32"] else #[]
+
+/-- Git's helper for `cups://` remotes: a published package. -/
+lean_exe «git-remote-cups» where
+  root := `GitRemoteCups
+  srcDir := "pudding-cups"
+  needs := #[`@/cupsSources]
+  moreLinkArgs := if System.Platform.isWindows then #["-ladvapi32"] else #[]
+
+/-! ## Cateye
+
+The diagram viewer in `cateye/`: types as objects, functions as arrows. -/
+
+/-- The viewer's files, which `CateyeMain` reads with `include_str`. -/
+target cateyeAssets pkg : Unit := do
+  let names : Array FilePath := #["web/demos.json", "web/index.html", "web/server.py", "web/layout.js",
+    "web/scaffold.js", "web/vendor/tex-svg-3.2.2.js", "web/vendor/LICENSE.MathJax"]
+  let files ← names.mapM fun name => inputTextFile (pkg.dir / "cateye" / name)
+  (Job.collectArray files).mapM fun _ => pure ()
+
+lean_lib Cateye where
+  srcDir := "cateye"
+  needs := #[`@/cateyeAssets]
+
+/-- Cateye's examples. -/
+lean_lib CateyeDemos where
+  srcDir := "cateye"
+  roots := #[`Demos]
+
+lean_exe cateye where
+  root := `CateyeMain
+  srcDir := "cateye"
+  supportInterpreter := true
+  needs := #[`@/cateyeAssets]
