@@ -1,0 +1,33 @@
+*{box-sizing:border-box}
+body{margin:0;color:#252824;background:#f6f6f1;font:14px/1.5 system-ui,sans-serif;--accent:#195f50;--rule:1px solid #dcded6}
+header,.bar,.row,.check{display:flex;align-items:center;gap:14px}
+header{height:64px;padding:0 22px;background:#fff;border-bottom:var(--rule)}
+strong{font: bold 26px Georgia;letter-spacing:-1px}
+a{color:var(--accent);text-decoration:none;font-weight:600;margin-left:auto}
+a:hover{text-decoration:underline}
+button,input,textarea,select{font:inherit;color:inherit;padding:9px 11px;border:var(--rule);background:white;border-radius:7px}
+button,summary,select{cursor:pointer}
+button:hover{background:#e8f1e9}
+:focus-visible{outline:2px solid #259775;outline-offset:1px}
+main{display:grid;grid-template-columns:clamp(190px,19vw,300px) minmax(350px,1fr) minmax(300px,1fr);height:calc(100dvh - 64px)}
+aside,form,section{min-height:0;overflow:auto;padding:18px;display:flex;flex-direction:column;gap:14px}
+aside,form{border-right:var(--rule)}
+nav{overflow:auto}
+nav button{display:block;width:100%;text-align:left;background:transparent;border:none;overflow-wrap:anywhere}
+nav button[aria-current=true]{background:#dcebe1;color:#134a3b;font-weight:650}
+small,#state,#count{display:block;color:#626960;font-size:12px;font-weight:400}
+form{background:white}
+label:not(.check){display:flex;flex-direction:column;gap:5px;font-weight:550;font-size:13px;flex:1;min-width:0}
+label input,select,textarea{min-width:0;font:400 14px system-ui}
+input:disabled,select:disabled{background:#f6f6f1;color:#626960;opacity:1}
+[name=title]{font:600 19px system-ui}
+[name=content]{flex:1;min-height:230px;resize:none;font:14px/1.65 ui-monospace,monospace}
+details label{margin-top:10px}
+.bar{min-height:38px;font-weight:600}
+#state{margin-left:auto}
+#save{background:var(--accent);color:white;border:none;font-weight:600;padding:10px 20px}
+#save:disabled{opacity:.5}
+#build,#error{color:#9d3326;overflow-wrap:anywhere}
+:empty:is(#error,#build){display:none}
+iframe{width:100%;flex:1;border:0;border-radius:10px;background:#16171e}
+@media(max-width:880px){main{display:block}aside{max-height:215px}section{height:75vh}header{padding:0 10px;gap:8px}#count{display:none}}

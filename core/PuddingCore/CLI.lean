@@ -13,6 +13,13 @@ private def renderResponse (root : System.FilePath) (json : String) : IO Unit :=
 def Pudding.runCLI (args : List String) (registry : Plugins.Registry names) : IO Unit := do
   let root ← IO.currentDir
   match args with
+  | ["dev"] | ["build"] =>
+      let cmd := args.head!
+      unless ← (root / "site/site.json").pathExists do
+        throw (IO.userError "run pudding dev or build in a Pudding blog directory")
+      let child ← IO.Process.spawn {cmd := "npm", args := #["run", cmd]}
+      unless (← child.wait) == 0 do throw (IO.userError s!"blog {cmd} failed")
+      return
   | [] =>
     let rawPort := (← IO.getEnv "PUDDING_PORT").getD "8080"
     let some port := rawPort.toNat? | throw (IO.userError "invalid PUDDING_PORT")
@@ -60,4 +67,4 @@ def Pudding.runCLI (args : List String) (registry : Plugins.Registry names) : IO
   | ["export", destination] =>
     let count ← Pudding.exportSite root destination
     IO.println s!"Exported {count} Markdown page(s) to {destination}"
-  | _ => throw (IO.userError "usage: pudding [user ... | socket [open | close] | api | ui [RESPONSE.json] | render | import | files sync [DIR] | migrate | export NEW_DIRECTORY]")
+  | _ => throw (IO.userError "usage: pudding [dev | build | user ... | socket [open | close] | api | ui [RESPONSE.json] | render | import | files sync [DIR] | migrate | export NEW_DIRECTORY]")

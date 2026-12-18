@@ -163,7 +163,7 @@ mutual
 partial def defaultInline (ctx : Ctx) (x : Inline) (start last : Bool) (beforeLink := false) : String :=
   match x, start, last with
   | .text s, start, last => escapeText ctx s start last beforeLink
-  | .entity s, _, _ => s
+  | .entity s, _, _ | .htmlTag s, _, _ => s
   | .softBreak, _, _ => "\n"
   | .hardBreak, _, _ => "\\\n"
   | .code s, _, _ => codeSpan s

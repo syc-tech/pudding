@@ -440,13 +440,165 @@ refused. `lake exe latexTests [FILES]` runs these checks.
 
 `lake exe pudding files sync [DIR]` keeps a directory and the database in
 step, like a Git working copy. Each text file is a pointer in the `files`
-scope, named by its path: Markdown, YAML, Lean and LaTeX files are stored as their
+scope, named by its path. Markdown, HTML, YAML, Lean and LaTeX files are stored as their
 trees with their layout, and other text files as one string. A file that
 prints the same as its stored version is not parsed again. A sync commits the files changed
 on disk since the last sync, merged with changes made in the database
 meanwhile, then writes the database's changes to disk. A file changed in both
 places is a conflict, and neither copy is overwritten. Hidden files, `dist`,
 `node_modules` and files that are not UTF-8 are left out.
+
+### HTML files
+
+Files ending in `.html` or `.htm` use `Pudding.HtmlFormat.format`. A
+`Pudding.HtmlFormat.Document` contains an array of nodes for elements, text,
+comments and doctypes. Elements have a name, ordered attributes and children.
+A missing attribute value denotes a boolean attribute. The source layout keeps
+spacing, quotes, tag spelling and entity spellings. Scripts and styles are
+data. Parsing never runs them.
+
+Query a file pointer by decoding its value as a `Document`, or use
+`Rule.occurrences` on `Pudding.HtmlFormat.Node.element` to find nested elements.
+[BlogTests](tests/BlogTests.lean) shows both queries and a database edit that
+changes an attribute and text on disk. Run `lake exe blogTests [FILES...]` to
+check additional HTML files for structured parsing and exact round trips.
+
+This is a source parser. It does not implement browser error recovery or
+insert implied DOM nodes. Unsupported markup is retained as `Html.raw` if
+the tree cannot be reproduced exactly. The checked printer refuses edits
+that would parse as a different tree. File sync does not publish HTML as
+public site routes.
+
+## Static blogs and ejected objects
+
+`PuddingDB.Ejected α` maps an existing file to one typed object with a parser
+and a printer. An in-memory snapshot combines these entries with an optional
+base store. Query again with the original base to see external changes.
+A write uses the entry’s path, verifies the new value by parsing the proposed
+text, and replaces the file. These are local, single-file operations with no
+history, socket, concurrent transaction protocol or persistent copy.
+
+```lean
+import PuddingCore.Blog
+
+open Pudding
+
+def published (dir : System.FilePath) : IO (Array Blog.Post) := do
+  return (← Blog.query dir).filter (fun p => !p.draft)
+
+def retitle (path : System.FilePath) (title : String) : IO Unit :=
+  (Blog.entry path "my-post").update fun p => .ok { p with title }
+```
+
+The blog reader discovers `slug.md` and `slug/index.md` and queries the
+`posts` scope. It reads YAML title, date, summary, image and draft fields.
+Use a boolean for draft. A missing draft flag means published. Unknown
+front matter stays in the file. The renderer accepts Markdown, math and
+a [limited set of HTML tags](core/PuddingCore/Render.lean) including
+`details`, `summary`, `mark`, `sub`, `sup` and `kbd`. Other HTML is escaped.
+Use Markdown links and images for URLs.
+
+```sh
+lake build pudding-blog
+.lake/build/bin/pudding-blog ../dmn-gh/src/posts/md
+.lake/build/bin/pudding-blog ../scl-gh/src/posts/md --drafts
+```
+
+For headless use, add `--api` for a standard `API.SiteResponse` with typed
+blocks. The default JSON also carries blog metadata and rendered post HTML.
+Both paths query the same posts and compose the same blocks.
+
+In either blog, `npm run build` invokes [the build adapter](static-blog/build.mjs)
+and [Pudding’s static layout renderer](core/PuddingCore/BlogSite.lean).
+The renderer uses trusted HTML templates in `site/` and escapes metadata.
+Only rendered body fragments and site templates supply markup. The adapter
+typesets math, highlights code, copies media, and adds the Pudding chart
+and Penrose scripts where needed. Output is a static `_site/` directory.
+
+### Local CMS and static builds
+
+Build the CLI and add the checkout’s binaries to the current shell.
+
+```sh
+lake build pudding pudding-blog
+export PATH="$PWD/.lake/build/bin:$PATH"
+cd ../dmn-gh  # or ../scl-gh
+npm ci
+pudding dev
+```
+
+Open the printed Pudding CMS address. The second address is the dev site.
+Both listen on loopback. Set `PUDDING_PORT` to choose the editor port.
+Run only in trusted projects. These commands invoke project npm scripts.
+The blog editor runs locally without the notebook service or a user account.
+
+The editor previews the article body while you type. Save with Cmd/Ctrl+S
+to rebuild the complete site, including drafts, under `_preview/`. Use
+**Saved page** to see the layout, typesetting and scripts. A stale save is
+rejected. Copy your changes before reloading if the source changed externally.
+
+New posts default to Markdown and draft status. Choose **Pudding DB** on
+creation to commit a typed post to the `posts` scope of
+`src/posts/md/posts.pudding`. The editor preserves each existing post’s
+storage and slug. Both storage types share one set of routes. The DB
+is optional. Its index is disposable. Use one editor process per project.
+CI needs access to the same source data. A database includes history and
+drafts, so only check it into a public repository if all of it can be public.
+
+Run `pudding build` to materialize the published site under `_site/`.
+Unlike an ejected Markdown object, this derived output is one-way.
+It includes rendered Cup references, local media, templates and bundled
+assets. No editor or DB is deployed. External resources such as comments
+and remote images still depend on their hosts. Editing output is temporary.
+
+Run `node --test static-blog/test-dev.mjs` in Pudding for the CMS tests.
+
+### Sharing a Cup excerpt
+
+Publish the excerpt in a Markdown module with the Cup members’ approvals.
+From the publisher’s Cups workspace, export that module to the publisher’s
+public assets. Use the stable module ID, not an individual edit’s ID.
+
+```sh
+python3 /path/to/pudding/pudding-cups/blog_publish.py CUP_ID MODULE_ID /path/to/dmn-gh/public/cups
+```
+
+The command writes only `CUP_ID/MODULE_ID.md` under the export directory.
+Rerun it and redeploy the publisher after edits or withdrawals. Pending
+changes stay private. Concurrent published branches require a merge.
+Withdrawing the latest publication removes the export without restoring
+an older copy. Public text may remain in previously published artifacts.
+
+Paste the printed fenced `cup` block between paragraphs of the receiving
+post. This stable reference is all the consumer stores. For example, in SCL:
+
+```sh
+PUDDING_CUP_SOURCE=../dmn-gh/public/cups npm run build
+PUDDING_CUP_SOURCE=../dmn-gh/public/cups npm run --silent api
+```
+
+For Pages, set the receiving repository’s Actions variable
+`PUDDING_CUP_SOURCE` to the trusted publisher’s HTTPS directory ending
+in `/cups`. All references in a build share that source. The publisher
+controls the bytes served. The consumer does not verify Cup signatures
+or need a replica, keys or membership. Both renderers read each referenced
+module once per build and insert a block quote. The excerpt cannot include
+other files. Relative links resolve on the receiving site. A missing export
+fails the build. Existing static pages keep their content until redeployed.
+
+During development the consumer watches a local export directory.
+For GitHub Pages, DMN can trigger SCL’s existing `workflow_dispatch` after
+each successful deployment. Set DMN’s `SCL_REBUILD_TOKEN` Actions secret
+to a token scoped to the SCL repository with Actions write permission.
+The dispatch carries no Cup data. Without that secret the step logs a
+notice and skips delivery. A withdrawn dependency fails the consumer build.
+Remove or replace its reference and redeploy to remove previously served text.
+
+With both blogs beside Pudding, run `lake build pudding-blog pudding-cups`
+and `python3 pudding-cups/tests/blog.py`. Temporary signed replicas publish
+a paragraph from DMN’s headless feed. The test checks approval, refresh,
+withdrawal and unchanged SCL source, leaving a local preview at
+`../scl-gh/_cup-preview/example.html`.
 
 ## Editing notebooks together
 

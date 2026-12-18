@@ -40,7 +40,8 @@ private def joinText (xs : Array Inline) : Array Inline :=
     | _, _ => acc.push x
 
 private partial def readInline (outline : Bool) : MD4Lean.Text → Except String Inline
-  | .normal s | .html s => return .text s
+  | .normal s => return .text s
+  | .html s => return .htmlTag s
   | .nullchar => return .text "�"
   | .entity s => return .text (decodeEntity s)
   | .br _ => return .hardBreak
@@ -117,8 +118,10 @@ def importPage (path source : String) (fallbackTitle : String) : Except String P
 
 /-- Parse a post from another site: GitHub Markdown with `$math$`, but no `[[name]]`, since a post is not
 part of an outline. -/
-def parsePost (source : String) : Except String (Array Block) := do
-  let flags := MD4Lean.MD_DIALECT_GITHUB ||| MD4Lean.MD_FLAG_NOHTML ||| MD4Lean.MD_FLAG_LATEXMATHSPANS
+def parsePost (source : String) (html := false) : Except String (Array Block) := do
+  -- Tokenize tags individually so Markdown inside a container is still parsed.
+  let mode := if html then MD4Lean.MD_FLAG_NOHTMLBLOCKS else MD4Lean.MD_FLAG_NOHTML
+  let flags := MD4Lean.MD_DIALECT_GITHUB ||| mode ||| MD4Lean.MD_FLAG_LATEXMATHSPANS
   let some doc := MD4Lean.parse source flags | throw "cannot parse this Markdown"
   doc.blocks.mapM (readBlock true)
 
@@ -148,7 +151,7 @@ private def escapeMd := escapeChars "\\`*_{}[]()#+-.!|><~&=$"
 
 private partial def writeInline : Inline → String
   | .text s => escapeMd s
-  | .entity s => s
+  | .entity s | .htmlTag s => s
   | .hardBreak => "  \n"
   | .softBreak => "\n"
   | .code s =>

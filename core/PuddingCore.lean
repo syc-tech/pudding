@@ -1,3 +1,5 @@
+import PuddingCore.Blog
+import PuddingCore.HtmlFormat
 import PuddingCore.HostState
 import PuddingCore.Plugins
 import PuddingCore.Choice

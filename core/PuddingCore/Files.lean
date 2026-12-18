@@ -1,3 +1,4 @@
+import PuddingCore.HtmlFormat
 import PuddingCore.MarkdownFormat
 import PuddingCore.YamlFormat
 import PuddingCore.LeanFormat
@@ -33,6 +34,7 @@ def Kind.ofFormat [Encode L] [Decode L] (name : String) (f : Format Value L) : K
     let l ← (decode (← t.layout) : Except String L).toOption
     f.print t.value l
 
+def html : Kind := .ofFormat "html" HtmlFormat.format
 def markdown : Kind := .ofFormat "markdown" MarkdownFormat.format
 def yaml : Kind := .ofFormat "yaml" YamlFormat.format
 def latex : Kind := .ofFormat "latex" LatexFormat.format
@@ -61,6 +63,7 @@ def lean : Kind where
 
 def kindOf (path : String) : Kind :=
   if path.endsWith ".md" || path.endsWith ".md.tpl" || path.endsWith ".markdown" then markdown
+  else if path.toLower.endsWith ".html" || path.toLower.endsWith ".htm" then html
   else if path.endsWith ".yml" || path.endsWith ".yaml" then yaml
   else if path.endsWith ".lean" then lean
   else if path.endsWith ".tex" then latex

@@ -6,6 +6,8 @@ namespace Pudding
 inductive Inline where
   | text (value : String)
   | entity (value : String)
+  /-- A literal tag. Renderers must check it even when it came from a stored value. -/
+  | htmlTag (tag : String)
   | softBreak | hardBreak
   | code (value : String)
   | emphasis (children : Array Inline)
@@ -73,6 +75,7 @@ def Page.checkedPath (page : Page) := checkedRoute page.path
 
 partial def Inline.plain : Inline → String
   | .text s | .entity s | .code s | .math _ _ s => s
+  | .htmlTag _ => ""
   | .hole name => "[[" ++ name ++ "]]"
   | .hardBreak | .softBreak => " "
   | .strong xs | .emphasis xs | .strike xs | .link _ _ xs | .image _ _ xs =>

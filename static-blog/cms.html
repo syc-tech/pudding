@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pudding · Posts</title>
+<link rel="stylesheet" href="/cms.css">
+<script type="module" src="/cms.js"></script>
+</head>
+<body>
+<header><strong>Pudding</strong><span id="count">Posts</span>
+<a id="site" target="_blank" rel="noopener">Open site ↗</a>
+<button id="new">＋ New post</button></header>
+<main>
+<aside><input type="search" id="search" placeholder="Find a post" aria-label="Find a post"><nav></nav></aside>
+<form autocomplete="off">
+<div class="bar"><label class="check"><input type="checkbox" name="draft"> Draft</label>
+<span id="state" role="status"></span><button id="save">Save</button></div>
+<label>Title<input name="title" required></label>
+<div class="row"><label>Slug<input name="slug" pattern="[a-zA-Z0-9_\-]+" required></label>
+<label>Store in<select name="storage"><option value="markdown">Markdown</option><option value="database">Pudding DB</option></select></label></div>
+<details><summary>Summary, date and cover</summary>
+<label>Summary<textarea name="summary" rows="2"></textarea></label>
+<div class="row"><label>Date<input name="date"></label><label>Cover URL<input name="image"></label></div></details>
+<label class="body">Markdown &amp; HTML<textarea name="content" spellcheck="true"></textarea></label>
+<div id="error" role="alert"></div>
+</form>
+<section><div class="bar">Live preview<a id="page" target="_blank" rel="noopener">Saved page ↗</a></div>
+<div id="build" role="status"></div>
+<iframe sandbox title="Post preview"></iframe></section>
+</main>
+</body></html>

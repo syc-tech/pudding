@@ -247,3 +247,11 @@ lean_exe cateye where
   srcDir := "cateye"
   supportInterpreter := true
   needs := #[`@/cateyeAssets]
+
+lean_exe «pudding-blog» where
+  root := `BlogMain
+  srcDir := "static-blog"
+
+lean_exe blogTests where
+  root := `BlogTests
+  srcDir := "tests"

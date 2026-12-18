@@ -42,8 +42,23 @@ private def safeUrl (url : String) : Bool :=
   | scheme :: _ :: _ => ["http", "https", "mailto", "tel"].contains scheme.toLower
   | _ => true
 
+private def containerTag (s : String) : Bool :=
+  ["<details>", "<details open>", "</details>", "<summary>", "</summary>",
+   "<figure>", "</figure>", "<figcaption>", "</figcaption>", "<aside>", "</aside>",
+   "<section>", "</section>", "<div>", "</div>", "<p>", "</p>", "<hr>", "<hr/>"].contains s
+
+/-- Only known literal tags, never arbitrary attributes or executable markup. -/
+private def renderTag (s : String) : String :=
+  let t := s.toLower
+  if containerTag t || ["<br>", "<br/>", "<br />"].contains t ||
+      ["b", "i", "u", "s", "em", "strong", "mark", "sub", "sup", "kbd", "small",
+       "abbr", "code", "span", "del", "ins", "q", "cite", "time"].any
+        (fun name => t == "<" ++ name ++ ">" || t == "</" ++ name ++ ">") then t
+  else esc s
+
 private partial def inlineHtml : Inline → String
   | .text s => esc s
+  | .htmlTag s => renderTag s
   | .entity s =>
     if s.startsWith "&" && s.endsWith ";" &&
         ((s.drop 1).dropEnd 1).toString.toList.all (fun c => c.isAlphanum || c == '#') then s else esc s
@@ -69,8 +84,27 @@ instance : ToHtml Inline := ⟨inlineHtml⟩
 
 private def inlineBody (xs : Array Inline) := String.join (xs.toList.map toHtml)
 
+-- Block tags can share a Markdown paragraph with prose. Close the implicit
+-- paragraph at each boundary and keep summary and caption contents inline.
+private def paragraphHtml (xs : Array Inline) : String := Id.run do
+  let mut out := ""
+  let mut body := ""
+  let mut inlineOnly := false
+  let flush := fun (s : String) (bare : Bool) =>
+    if s.trimAscii.isEmpty then "" else if bare then s else tag "p" s
+  for x in xs do
+    if let .htmlTag raw := x then
+      let t := raw.toLower
+      if containerTag t then
+        out := out ++ flush body inlineOnly ++ t
+        body := ""
+        inlineOnly := ["<summary>", "<figcaption>", "<p>"].contains t
+        continue
+    body := body ++ toHtml x
+  return out ++ flush body inlineOnly
+
 private partial def blockHtml : Block → String
-  | .paragraph xs => tag "p" (inlineBody xs)
+  | .paragraph xs => paragraphHtml xs
   | .heading level xs => tag ("h" ++ toString (min 6 (max 1 level))) (inlineBody xs)
   | .code info value =>
     let lang := (info.takeWhile (fun (c : Char) => !c.isWhitespace)).toString

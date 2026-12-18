@@ -1,0 +1,17 @@
+[hidden] { display: none !important; }
+body:has(dialog[open]) { overflow: hidden; }
+#site-menu {
+  position: fixed;
+  height: 100%;
+  max-height: 100%;
+  margin: 0;
+  max-width: 75vw;
+  animation: show-menu .3s ease-in-out;
+}
+#site-menu.panel-right { margin-left: auto; --origin: 100%; }
+#site-menu.panel-left { max-width: min(90vw, 24rem); --origin: -100%; }
+#site-menu::backdrop { background: rgb(230 240 255 / 5%); backdrop-filter: blur(4px); }
+@keyframes show-menu { from { transform: translateX(var(--origin)); } }
+@media (prefers-reduced-motion: reduce) { #site-menu { animation: none; } }
+.post-content blockquote { border-left: 3px solid currentColor; padding-left: 1rem; }
+.post-content figure svg { max-width: 100%; }

@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "pudding-cups"))
 import pudding_cups as cups
 import groups
-from blog_snapshot import snapshot
+from blog_publish import publish
 
 
 @contextmanager
@@ -29,41 +29,45 @@ def workspace():
         os.umask(previous)
 
 
-def share(posts, excerpt):
+def share(exports, excerpt):
     # Two separate signed replicas, with an in-process transport.
     cups.initialize(False)
     with cups.database(True) as db:
-        for name in ("dmn", "scl"):
+        for name in ("dmn", "reviewer"):
             cups.create(db, name)
-        author, reader = [cups.resolve_identity(db, n) for n in ("dmn", "scl")]
-    gid = groups.create(author, "Computing with graphs", [reader["id"]])
+        author, reviewer = [cups.resolve_identity(db, n) for n in ("dmn", "reviewer")]
+    gid = groups.create(author, "Computing with graphs", [reviewer["id"]])
 
     def exchange(sender, recipient, join=False):
         with cups.database(True) as db:
             groups.merge(db, recipient, gid, groups.read(db, sender["id"], gid), joining=join)
 
-    exchange(author, reader, True)
-    exchange(reader, author)
+    exchange(author, reviewer, True)
+    exchange(reviewer, author)
     module = groups.append(author, gid, dict(kind="module", format="markdown",
                                            title="Fosforescent Evaluation Mechanism", parents=[gid]))
-    exchange(author, reader)
-    groups.approve(reader, gid, module)
-    exchange(reader, author)
-    revision = groups.append(author, gid, dict(kind="markdown", module=module, parents=[module],
+    exchange(author, reviewer)
+    groups.approve(reviewer, gid, module)
+    exchange(reviewer, author)
+    def approve(event):
+        exchange(author, reviewer)
+        groups.approve(reviewer, gid, event)
+        exchange(reviewer, author)
+        return publish(author, gid, module, exports)
+
+    initial = groups.append(author, gid, dict(kind="markdown", module=module, parents=[module],
+                                             text="Initial publication.", publish=True))
+    assert publish(author, gid, module, exports) is None
+    path = approve(initial)
+    assert path.read_text() == "Initial publication."
+    yield f"{gid}/{module}"
+    revision = groups.append(author, gid, dict(kind="markdown", module=module, parents=[initial],
                                               text=excerpt, publish=True))
-    exchange(author, reader)
-    try:
-        snapshot(reader, gid, revision, posts)
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("pending revision was visible")
-    groups.approve(reader, gid, revision)
-    exchange(reader, author)
-    pin = snapshot(reader, gid, revision, posts)
-    assert pin == cups.digest(excerpt.encode())
-    print(f"Cup {gid}\nRevision {revision}\nSnapshot {pin}")
-    return pin
+    assert publish(author, gid, module, exports).read_text() == "Initial publication."
+    assert approve(revision) == path and path.read_text() == excerpt
+    yield path
+    withdrawal = groups.append(author, gid, dict(kind="unseed", parents=[revision]))
+    assert approve(withdrawal) is None and not path.exists()
 
 
 def test_blog():
@@ -78,27 +82,43 @@ def test_blog():
     excerpt = inline["text"]["value"]
     assert excerpt.startswith("First, the way I'm storing") and "content ID" in excerpt
     with tempfile.TemporaryDirectory() as tmp:
-        posts = Path(tmp)
+        posts, exports = Path(tmp) / "scl", Path(tmp) / "dmn/public/cups"
+        posts.mkdir()
+        env = dict(os.environ, PUDDING_ROOT=str(ROOT), PUDDING_POSTS=str(posts),
+                   PUDDING_CUP_SOURCE=str(exports))
+
+        def build():
+            subprocess.run(["node", "scripts/site.js", "--cup-preview", "--watch"], cwd=scl,
+                           env=env, check=True)
+            return (scl / "_cup-preview/blog/computing-with-geometry/index.html").read_text()
+
         with workspace():
-            pin = share(posts, excerpt)
-        # The authoring workspace, both private keys and the DB are gone.
-        name = "computing-with-geometry"
-        article = (scl / "src/posts/md" / (name + ".md")).read_text()
-        marker = "However there's another way"
-        assert article.count(marker) == 1
-        quote = (f'From [{page["title"]}](https://davidmnoll.github.io/blog/fosExplanation/) '
-                 f'via Pudding Cups\n\n```cup\n{pin}\n```\n\n')
-        (posts / (name + ".md")).write_text(article.replace(marker, quote + marker))
-        subprocess.run(["node", "scripts/site.js", "--cup-preview", "--watch"], cwd=scl,
-                       env=dict(os.environ, PUDDING_ROOT=str(ROOT), PUDDING_POSTS=str(posts)), check=True)
-        output = scl / "_cup-preview/blog" / name / "index.html"
-        html = output.read_text()
-        assert f"<blockquote><p>{excerpt}</p></blockquote>" in html
-        assert "syntax tree" in html and ".pudding-cups" not in html
-        assert "I would like to eventually treat the store" not in html
-        (posts / ".cups" / (pin + ".md")).write_text("changed")
-        result = subprocess.run([binary, posts], capture_output=True)
-        assert result.returncode and b"changed Cup snapshot" in result.stderr
+            publication = share(exports, excerpt)
+            ref = next(publication)
+            name = "computing-with-geometry"
+            article = (scl / "src/posts/md" / (name + ".md")).read_text()
+            marker = "However there's another way"
+            assert article.count(marker) == 1
+            quote = (f'From [{page["title"]}](https://davidmnoll.github.io/blog/fosExplanation/) '
+                     f'via Pudding Cups\n\n```cup\n{ref}\n```\n\n')
+            (posts / (name + ".md")).write_text(article.replace(marker, quote + marker))
+            source = posts / (name + ".md")
+            original = source.read_bytes()
+            assert "<blockquote><p>Initial publication.</p></blockquote>" in build()
+            path = next(publication)
+            html = build()
+            assert f"<blockquote><p>{excerpt}</p></blockquote>" in html
+            assert "Initial publication." not in html and "syntax tree" in html
+            assert "I would like to eventually treat the store" not in html
+            assert list(posts.iterdir()) == [source] and source.read_bytes() == original
+            api = json.loads(subprocess.check_output([binary, posts, "--api"], env=env))
+            assert {"quote": {"blocks": [page["blocks"][1]]}} in api["pages"][0]["blocks"]
+            assert next(publication, None) is None and not path.exists()
+        result = subprocess.run([binary, posts], env=env, capture_output=True)
+        assert result.returncode and b"missing Cup" in result.stderr
+        source.write_text(original.decode().replace(ref, "../secret"))
+        result = subprocess.run([binary, posts], env=env, capture_output=True)
+        assert result.returncode and b"invalid Cup" in result.stderr
         # Make the test page viewable from disk, without contacting the comment service.
         preview = scl / "_cup-preview/example.html"
         html = re.sub(r'<script src="https://giscus.app/.*?</script>', '', html, flags=re.S)
